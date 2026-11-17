@@ -8,6 +8,7 @@ import matplotlib
 import matplotlib.pyplot as plt
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
+from matplotlib.transforms import Bbox
 
 from golden_ratio_plot.config import PlotConfig
 
@@ -115,6 +116,10 @@ class BaseRenderer(ABC):
 
     # ── Output ────────────────────────────────────────────────────────────────
 
+    def _tight_bbox(self, fig: Figure, pad_inches: float) -> str | Bbox:
+        """Allow a renderer to preserve a physical dimension when cropping."""
+        return "tight"
+
     def _save(self, fig: Figure) -> None:
         """Save the figure in every format listed in ``config.formats``.
 
@@ -147,7 +152,7 @@ class BaseRenderer(ABC):
                 fig.savefig(str(out), format=fmt.lower())
             else:
                 fig.savefig(str(out), format=fmt.lower(),
-                            bbox_inches="tight", pad_inches=pad)
+                            bbox_inches=self._tight_bbox(fig, pad), pad_inches=pad)
             saved.append(str(out))
         # Store the list for the caller to print.
         self._saved_paths = saved

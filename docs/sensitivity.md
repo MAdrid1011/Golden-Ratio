@@ -2,6 +2,11 @@
 
 Sensitivity mode generates a horizontal grid of dual-axis line charts, one panel per CSV file.  Each panel has a **red left y-axis** and a **blue right y-axis** sharing the same set of aligned tick levels, connected by gray dashed gridlines.  All spines and tick marks are black; only the axis labels and tick numbers carry color.
 
+**Each panel's plotting area is square. The complete exported figure, including
+coordinates, text and legends, is 240 pt wide by default.** Height is measured
+automatically to fill that width with square panels. Keep the built-in legend
+placement; do not use compose or custom positions to work around crowding.
+
 ---
 
 ## Quick Examples
@@ -11,7 +16,7 @@ Sensitivity mode generates a horizontal grid of dual-axis line charts, one panel
 python main.py --mode sensitivity \
   --inputs examples/demo_sensitivity_lr.csv \
            examples/demo_sensitivity_depth.csv \
-  --output out/Sensitivity_demo --font_size_pt 6
+  --output out/Sensitivity_demo
 
 # Three-panel study
 python main.py --mode sensitivity \
@@ -150,7 +155,8 @@ The value is placed in the third column.  Set it to `0` or omit the row entirely
 
 ## Panel Layout
 
-The total figure width is always `--width_pt` (default 240 pt).
+The total **exported** figure width is `--width_pt` (default 240 pt), including
+in the default cropped export. This is not just a provisional canvas size.
 
 | Panel count | Arrangement |
 |-------------|-------------|
@@ -159,7 +165,15 @@ The total figure width is always `--width_pt` (default 240 pt).
 | *n* > 4 and *n* divisible by 2 | Rows of 2 |
 | otherwise | **Error** — choose a panel count that satisfies one of the above |
 
-Each panel cell has aspect ratio φ : 1 (width : height, φ ≈ 1.618).
+Each plotting area has aspect ratio **1 : 1**. Automatic height is computed
+from subplot widths and measured decorations, rather than a golden rectangle.
+An explicit `--height_pt` overrides automatic height; `--preserve_canvas` also
+retains that exact canvas height, including outer whitespace.
+
+X tick labels use the requested base font size. After layout, the renderer
+measures their widths and, only if necessary, shows fewer labels while keeping
+the first and last. All data points and tick positions remain present. Wider
+figures automatically retain more labels; no per-figure JSON is needed.
 
 ---
 
@@ -200,6 +214,7 @@ For single-group panels (blank `group` column) no legend is rendered.
 | `--output PATH` | `out/figure` | Output base path (no extension). |
 | `--formats fmt …` | `pdf png` | Output formats: `pdf`, `png`, `svg`, `eps`. |
 | `--width_pt` | `240` | Total figure width in typographic points. |
+| `--height_pt` | *(auto)* | Override the automatically fitted canvas height. Plot areas remain square. |
 | `--font_size_pt` | `7` | Font size in pt. **Sensitivity mode allows 6 pt** (ACM allows reduced size for sub-figures). |
 | `--panel_cols` | `1` | Set to `2` to arrange four panels as a 2×2 grid. |
 
@@ -218,12 +233,11 @@ Original data points are drawn as **solid squares**.  When `__interp__` is activ
 #    demo_sensitivity_lr.csv   — Effect of Learning Rate
 #    demo_sensitivity_depth.csv — Effect of Network Depth
 
-# 2. Generate the two-panel figure at 6 pt font
+# 2. Generate the two-panel figure with default typography and layout
 python main.py --mode sensitivity \
   --inputs examples/demo_sensitivity_lr.csv \
            examples/demo_sensitivity_depth.csv \
-  --output out/Sensitivity_demo \
-  --font_size_pt 6
+  --output out/Sensitivity_demo
 # → out/Sensitivity_demo.pdf
 # → out/Sensitivity_demo.png
 ```

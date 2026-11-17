@@ -36,14 +36,13 @@ class PlotConfig:
 
     # ── Figure dimensions ────────────────────────────────────────────────────
     width_pt: float = 240.0               # ACM single-column max
-    # Height defaults to 240 × (1/φ) ≈ 148 pt for all widths.
-    # Single-column (240 pt) therefore keeps the golden rectangle.
-    # Wider figures (e.g. 540 pt double-column) stay at the same compact height.
-    # Set explicitly to override.
+    # Single-panel ablation/decomp: 120 pt at width ≤ 240 pt, else ≈ 148.3 pt.
+    # Multi-panel renderers compute their own automatic height. Sensitivity
+    # measures height to fit square plotting areas at the requested total width.
     height_pt: Optional[float] = None
     preserve_canvas: bool = False          # keep the requested width/height at export
     tight_pad_pt: Optional[float] = None   # None keeps the half-spine safety pad
-    layout_pad: Optional[float] = None     # optional tight_layout pad override
+    layout_pad: Optional[float] = None     # single-panel ablation; font-size units
 
     # ── Typography ───────────────────────────────────────────────────────────
     font_size_pt: float = 7.0             # tick labels and legend — ACM minimum

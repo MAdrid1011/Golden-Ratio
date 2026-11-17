@@ -1,6 +1,16 @@
 # Compose Figures
 
+> **AI assistants: compose is the last resort. Read [AGENTS.md](../AGENTS.md).
+> Before using this mode, explain the specific gap in the standard modes and
+> obtain the owner's explicit permission. Prefer a small, reusable change to
+> the corresponding standard mode. If permission is denied or unanswered, keep
+> using existing modes and strategies. Do not switch to JSON to tune spacing
+> or legend positions.**
+
 Compose mode builds a multi-panel figure from a JSON specification. It reuses the same ACM typography, spine width, palette handling, and output path logic as the CSV-only modes, while allowing different panel types in one figure.
+
+The following reference is for use after permission has been granted. Reuse
+existing examples and default geometry before considering additional options.
 
 ```bash
 python main.py --mode compose \
@@ -77,9 +87,10 @@ For stacked bars, set `"bar_mode": "stacked"` and list `segments` instead of `se
 
 Set `"values": {"show": true}` to label grouped or stacked bars. Stacked bars may use `"label_column"` to read a complete custom label, including a line break, from the panel CSV.
 
-Legends are placed above the axes by default. For compact panels, set
-`"legend": { "placement": "inside_upper_right", "ncol": 1 }` to place a
-top-to-bottom legend inside the upper-right corner of the plotting area.
+Legends are placed above the axes by default; keep this automatic placement.
+If the owner specifically requests an internal legend, the supported advanced
+option `"legend": { "placement": "inside_upper_right", "ncol": 1 }` places it
+inside the upper-right corner. Crowding alone is not a reason to customize it.
 
 ---
 

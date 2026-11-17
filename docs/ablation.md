@@ -1,6 +1,9 @@
 # Ablation Study Charts
 
-Ablation mode generates grouped bar charts that conform to ACM single-column (240 pt) or double-column (540 pt) layout requirements.  All spatial proportions — bar widths, gaps, legend internals — are derived from the golden ratio φ ≈ 1.618.
+Ablation mode generates grouped bar charts with 240 pt or 540 pt canvas widths.
+Bar spacing follows the golden ratio φ ≈ 1.618; typography and decorations use
+physical sizes and automatic layout. Default cropping can change the exported
+dimensions; use `--preserve_canvas` when the canvas size must be retained.
 
 ---
 
@@ -14,7 +17,7 @@ python main.py --input examples/ablation_example_single.csv --output out/fig
 python main.py --input examples/ablation_example_double.csv \
                --output out/fig_wide --width_pt 540
 
-# Multi-panel (three panels stacked vertically, one CSV each)
+# Multi-panel (two panels stacked vertically, one CSV each)
 python main.py --inputs examples/ablation_example_single.csv \
                         examples/ablation_example_single.csv \
                --output out/fig_multi
@@ -111,7 +114,9 @@ LLaMA-SpecDec,PIM,LLaMA2,SpecDec++,2.8
 
 ## Multi-panel (`--inputs`)
 
-Pass one CSV per panel; panels are stacked **vertically** and share the same color palette.
+Pass one CSV per panel; panels are stacked **vertically** by default.
+Use `--panel_cols 2` for a two-column grid. Each panel uses the built-in palette;
+use consistent label order across CSVs to keep colors aligned.
 
 ```bash
 python main.py --inputs panel_a.csv panel_b.csv panel_c.csv --output out/fig_abc
@@ -165,14 +170,15 @@ python main.py --input bars.csv --input_lines p95.csv p99.csv \
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--width_pt` | `240` | Figure width in typographic points. ACM single-column = 240 pt, double-column = 540 pt. |
-| `--height_pt` | *(auto)* | Explicit figure height in pt. Defaults to `width_pt / φ` for a single panel. |
+| `--height_pt` | *(auto)* | Explicit canvas height in pt. Single panel: 120 pt at width ≤ 240 pt, otherwise about 148.3 pt. Multi-panel height is computed separately. |
+| `--panel_cols` | `1` | Columns in a multi-panel grid; defaults to vertical stacking. |
 
 ### Typography
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--font_size_pt` | `7` | Tick-label, legend, and axis-label font size in pt. ACM minimum is 7 pt. |
-| `--label_font_size_pt` | `font_size_pt + 2` | Group-name (x-axis tick label) font size in pt. |
+| `--font_size_pt` | `7` | Base tick-label and legend font size in pt. |
+| `--label_font_size_pt` | `font_size_pt + 2` | Preferred group-name font size; automatic wrapping may reduce it. Axis titles also use the fitted size. |
 
 ### Axes
 
@@ -200,7 +206,7 @@ Group names are wrapped automatically to fit the available cell width:
 1. **One line** — label fits as-is.
 2. **Two lines** — split at the best word boundary; if no clean break exists the algorithm tries mid-word hyphenation to balance both halves.
 3. **Three lines** — attempted when no two-line fit is found.
-4. **Circled numerals** `①②③…` — last resort when no text wrap works; a mapping legend row is appended.
+4. **Number labels** `(1) (2) (3)…` — last resort when no text wrap works; a mapping legend row is appended.
 
 When some labels span two lines and others span one, the one-line labels are **vertically centred** in the two-line cell using tick padding — no blank line is inserted below the tick-label area.
 

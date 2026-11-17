@@ -1,0 +1,10 @@
+group,label,Latency (ms)
+Baseline,w/o Attn,12.1
+Baseline,w/o Norm,13.4
+Baseline,Full,15.2
+Encoder,w/o Attn,11.8
+Encoder,w/o Norm,13.0
+Encoder,Full,14.7
+Decoder,w/o Attn,11.2
+Decoder,w/o Norm,12.6
+Decoder,Full,14.1

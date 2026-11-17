@@ -8,7 +8,7 @@ Decomp mode generates a grouped bar chart where each x-axis group has **n_bars**
 
 ```bash
 # 8 scenes × 2 bars (SPIM solid bar + GPU stacked bar)
-# Numeric totals above each bar are always shown automatically.
+# Add --show_values if numeric totals above the bars are needed.
 python main.py --mode decomp \
   --input examples/decomp_pipeline.csv \
   --output out/Decomp_pipeline
@@ -145,7 +145,9 @@ All segments share the bar's hue; lightness varies from **dark at the bottom** (
 ## Bar Appearance
 
 - Every bar (and every stacked segment) has a **0.5 pt black outline**.
-- The **numeric total** of each bar is always displayed above it automatically — no CLI flag required.  The y-axis upper limit is extended dynamically to ensure the label is never clipped by the top spine.
+- The **numeric total** of each bar is displayed when `--show_values` is set.
+  The default omits totals. Automatic y-axis limits reserve label headroom;
+  explicit limits remain under the caller's control.
 
 ---
 
@@ -182,6 +184,7 @@ Entries are arranged in as many columns as fit in a single legend row at the top
 | `--mode decomp` | — | **Required.** |
 | `--input CSV` | — | Path to the decomp CSV. |
 | `--inputs CSV …` | — | One CSV per vertically stacked panel. |
+| `--panel_cols` | `1` | Columns in a multi-panel grid. |
 | `--output PATH` | `out/figure` | Base path (no extension). |
 | `--formats fmt …` | `pdf png` | Output formats. |
 | `--width_pt` | `240` | Figure width in pt. |
@@ -189,6 +192,7 @@ Entries are arranged in as many columns as fit in a single legend row at the top
 | `--y_ticks` | `5` | Target number of y-axis ticks. |
 | `--y_min` | `0` | Override y-axis lower bound. |
 | `--y_max` | *(auto)* | Override y-axis upper bound. |
+| `--show_values` | off | Show the numeric total above each bar. |
 | `--y_tick_suffix` | empty | Append a suffix such as `%` to left-axis tick labels. |
 | `--right_y_tick_suffix` | empty | Append a suffix to right-axis tick labels. |
 | `--two_level_xaxis` | off | Use `major_group` and `minor_group` columns for parent/child x-axis labels. |

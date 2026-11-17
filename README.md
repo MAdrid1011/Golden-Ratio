@@ -1,8 +1,33 @@
 # Golden Ratio Plot
 
-A Python plotting tool that generates ACM-compliant charts from CSV data.
-Four chart modes are supported: **ablation study bar charts**, **sensitivity study line charts**, **comparison + decomposition bar charts**, and **JSON-composed mixed-panel figures**.
-All spatial proportions are derived from the golden ratio φ ≈ 1.618.
+A Python plotting tool with established paper-figure styles and CSV inputs.
+Use the three standard modes: **ablation bar charts**, **sensitivity line charts**,
+and **comparison + decomposition bar charts**. Bar spacing follows the golden
+ratio φ ≈ 1.618; text and decorations use physical sizes and measured layout.
+
+## For AI assistants: reuse the existing modes
+
+**Read [AGENTS.md](AGENTS.md) before plotting. Start with CSV + the standard CLI
+and keep the built-in layout and legend placement.** If a standard mode cannot
+meet a requirement, prefer a small, reusable improvement to that mode.
+
+**Compose is a last resort and requires the owner's explicit permission before
+use.** Explain the specific limitation first. No reply is not permission; if
+permission is denied, continue with the existing modes and strategies.
+
+| Figure needed | Start here |
+|---|---|
+| Grouped bars, ablation, method comparison | `--mode ablation` (default) |
+| Stacked bars, component breakdown, solid vs. stacked comparison | `--mode decomp` |
+| Parameter sweeps, dual-axis curves, supported bar/line combinations | `--mode sensitivity` |
+| Multiple panels of the same kind | That mode's `--inputs`; `--panel_cols` when needed |
+| Bars with right-axis lines | ablation `--input_line` / `--input_lines` |
+| Parent/child category labels | ablation / decomp `--two_level_xaxis` |
+
+Multiple panels, crowded legends, or spacing adjustments do not by themselves
+justify compose. Do not invent JSON, custom legend coordinates, or per-panel
+offsets for ordinary plots. Render once with defaults, inspect the result, and
+add only options required by the data or the user's request.
 
 ---
 
@@ -23,14 +48,15 @@ pip install -r requirements.txt
 # Ablation — single panel
 python main.py --input examples/ablation_example_single.csv --output out/fig
 
-# Ablation — single panel with multiple right-axis line overlays
-python main.py --input bars.csv --input_lines p95.csv p99.csv --output out/fig_lines
+# Ablation — single panel with a right-axis line overlay
+python main.py --input examples/ablation_example_single.csv \
+               --input_line examples/ablation_line_overlay.csv --output out/fig_lines
 
-# Ablation — two stacked panels, each with a right-axis line overlay
-python main.py --inputs panel_a.csv panel_b.csv \
-               --input_lines line_a.csv line_b.csv --output out/fig_multi
+# Ablation — two stacked panels
+python main.py --inputs examples/ablation_example_single.csv \
+                       examples/ablation_example_single.csv --output out/fig_multi
 
-# Decomp — 2-bar comparison with stacked decomposition (numeric labels always shown)
+# Decomp — 2-bar comparison with stacked decomposition
 python main.py --mode decomp \
   --input examples/decomp_pipeline.csv \
   --output out/Decomp_pipeline
@@ -39,7 +65,7 @@ python main.py --mode decomp \
 python main.py --mode sensitivity \
   --inputs examples/demo_sensitivity_lr.csv \
            examples/demo_sensitivity_depth.csv \
-  --output out/Sensitivity_demo --font_size_pt 6
+  --output out/Sensitivity_demo
 
 # Sensitivity — three panels
 python main.py --mode sensitivity \
@@ -47,18 +73,22 @@ python main.py --mode sensitivity \
            examples/sensitivity_lambda.csv \
            examples/sensitivity_alpha.csv \
   --output out/Sensitivity
-
-# Compose — mixed panels described by JSON
-python main.py --mode compose \
-  --input examples/compose_two_panel.json \
-  --output out/Compose_two_panel --formats pdf png svg
 ```
 
-Add `--preserve_canvas` when the exported page must retain the exact
-`--width_pt` and `--height_pt` dimensions.
-Use `--tight_pad_pt 0` when a tightly cropped export must have no outer margin.
+Each run writes a `.pdf` and `.png` at the output path. Decomp totals are
+optional: add `--show_values` when requested.
 
-Each run writes a `.pdf` and `.png` at the output path.
+Sensitivity keeps **each plotting area square** and exports the **entire figure
+at 240 pt wide** by default, including coordinates, text, and legends. Height
+is fitted automatically; crowded x tick labels are thinned using their measured
+widths without dropping data or shrinking the font. Explicit `--width_pt` changes
+the total export width.
+
+Ablation and decomp use a 120 pt default single-panel canvas height at widths
+≤ 240 pt, and about 148.3 pt at larger widths. Their default exports crop to
+content, so the output size can differ from the canvas. Add `--preserve_canvas`
+only when the exact canvas dimensions are required. Spacing and legend-position
+overrides are advanced tools, not part of the default plotting workflow.
 
 ---
 
@@ -69,7 +99,7 @@ Each run writes a `.pdf` and `.png` at the output path.
 | Ablation bar charts — CSV format, CLI options, multi-panel, line overlay, palette | [docs/ablation.md](docs/ablation.md) |
 | Decomp charts — grouped stacked bars, color system, separator rules | [docs/decomp.md](docs/decomp.md) |
 | Sensitivity line charts — CSV format, `__ymode__`, `__interp__`, layout rules, axis conventions | [docs/sensitivity.md](docs/sensitivity.md) |
-| Compose figures — JSON layout, bar panels, decomposition-ratio panels, timeline panels | [docs/compose.md](docs/compose.md) |
+| Compose — last resort, owner permission required | [docs/compose.md](docs/compose.md) |
 
 ---
 
@@ -77,6 +107,7 @@ Each run writes a `.pdf` and `.png` at the output path.
 
 ```
 Golden-Ratio/
+├── AGENTS.md                    # Default-first workflow for AI assistants
 ├── golden_ratio_plot/
 │   ├── config.py               # PlotConfig dataclass
 │   ├── reader.py               # CSV → typed data models

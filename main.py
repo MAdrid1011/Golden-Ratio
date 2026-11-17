@@ -28,17 +28,21 @@ _MODES = ("ablation", "decomp", "sensitivity", "compose")
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="golden_ratio_plot",
-        description="Render ACM-compliant bar charts from a CSV file.",
+        description="Render paper figures with the built-in CSV chart modes.",
+        epilog="Prefer ablation for grouped bars, decomp for stacked bars, and "
+               "sensitivity for parameter sweeps. Keep default layout and legend "
+               "placement. AI assistants: read AGENTS.md; compose is a last "
+               "resort and requires the owner's explicit permission.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
 
     # ── I/O ──────────────────────────────────────────────────────────────────
     g = p.add_mutually_exclusive_group(required=True)
-    g.add_argument("--input", metavar="CSV",
-                   help="Path to a single bar-chart CSV file.")
+    g.add_argument("--input", metavar="FILE",
+                   help="Single CSV for a standard mode; JSON only for compose.")
     g.add_argument("--inputs", nargs="+", metavar="CSV",
-                   help="Two or more CSV files to render as vertically stacked "
-                        "sub-panels in one figure.  Each CSV may contain a "
+                   help="One CSV per panel. Ablation/decomp stack vertically by "
+                        "default; sensitivity chooses a grid. Each CSV may contain a "
                         "``__caption__`` metadata row for its panel label.")
     p.add_argument("--input_line", default="", metavar="CSV",
                    help="Optional path to a secondary CSV for a line chart on "
@@ -53,7 +57,7 @@ def build_parser() -> argparse.ArgumentParser:
                    metavar="FMT",
                    help="Output formats to produce (default: pdf png).")
     p.add_argument("--mode", default="ablation", choices=_MODES,
-                   help="Chart mode.")
+                   help="Standard CSV chart mode; compose is an advanced JSON fallback.")
 
     # Both axis labels come from the CSV:
     #   y-axis → value-column header (e.g. "Accuracy (%)")
@@ -63,13 +67,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--width_pt", type=float, default=240.0,
                    help="Figure width in typographic points (1 pt = 1/72 in).")
     p.add_argument("--height_pt", type=float, default=None,
-                   help="Figure height in pt. Defaults to width × 0.618 (golden rectangle).")
+                   help="Override automatic canvas height in pt. Single-panel "
+                        "ablation/decomp default to 120 pt at width <= 240 pt, "
+                        "otherwise about 148.3 pt. Sensitivity fits square panels to width.")
     p.add_argument("--preserve_canvas", action="store_true",
                    help="Export the exact requested canvas size instead of tightly cropping content.")
     p.add_argument("--tight_pad_pt", type=float, default=None,
                    help="Outer padding in pt for tightly cropped exports.")
     p.add_argument("--layout_pad", type=float, default=None,
-                   help="Optional Matplotlib tight-layout pad for compact single-panel charts.")
+                   help="Advanced: single-panel ablation tight-layout padding in "
+                        "font-size units, not pt. Prefer the default.")
 
     # ── Y-axis control ────────────────────────────────────────────────────────
     p.add_argument("--y_ticks", type=int, default=5,
@@ -154,7 +161,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--panel_caption_pad_pt", type=float, default=2.0,
                    help="Padding in pt between a panel caption and its x-axis label stack.")
     p.add_argument("--panel_y_offsets_pt", type=float, nargs="+", default=[],
-                   help="Per-panel vertical offsets in pt. Positive values move panels up.")
+                   help="Advanced: decomp per-panel vertical offsets in pt. "
+                        "Prefer automatic layout; positive values move panels up.")
     p.add_argument("--font_size_pt", type=float, default=7.0,
                    help="Tick-label and legend font size in pt (ACM minimum: 7).")
     p.add_argument("--label_font_size_pt", type=float, default=None,

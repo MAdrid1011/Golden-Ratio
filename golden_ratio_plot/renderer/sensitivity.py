@@ -6,15 +6,17 @@ Layout rules
 - n > 4, n%3=0 → ceil(n/3) rows × 3 columns  (preferred).
 - n > 4, n%2=0 → ceil(n/2) rows × 2 columns.
 - otherwise    → ValueError.
+- Explicit panel_cols > 1 selects an evenly divisible grid.
 
-Each panel cell has aspect ratio φ:1 (width:height).  Total figure width is
-always ``cfg.width_pt`` (default 240 pt).
+Each plotting area is square. Automatic height is measured from the grid and
+its text; the exported total width is ``cfg.width_pt`` (default 240 pt).
 
 Axis conventions
 ----------------
-- Left  y-axis: red  tick labels, red  spine, red  axis label.
-- Right y-axis: blue tick labels, blue spine, blue axis label.
-- Bottom x-axis: black, no label.  Top spine: hidden.
+- Left y-axis: red tick labels and axis title; title at the row's left edge.
+- Right y-axis: blue tick labels and axis title; title at the row's right edge.
+- All spines are black, including the top spine.
+- Bottom x-axis: categorical labels, optional quantity name and panel caption.
 - Both y-axes share the same number of ticks; tick padding is identical on
   both sides so every tick sits at the same fractional height → gridlines
   at left-tick positions coincide exactly with right-tick positions.
@@ -22,16 +24,15 @@ Axis conventions
 
 Legend
 ------
-Only shown when a panel has more than one group.  Each legend entry shows a
-short connector line (in the group's line style, dark gray) flanked by a red
-circle (left axis) and a blue circle (right axis).
-
-Line styles cycle: solid → dashed → dotted (max 3 groups per panel).
+Multi-panel grids use built-in shared group legends above their rows. Group
+line styles cycle through solid, dashed, and dotted. Additional metric keys
+are drawn automatically for supported mixed bar/line grids.
 """
 
 from __future__ import annotations
 
 import math
+import warnings
 from typing import List, Tuple
 
 import numpy as np
@@ -43,7 +44,7 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 from matplotlib.path import Path as _MPath
 from matplotlib.transforms import Bbox
-from golden_ratio_plot.config import PHI, PT_PER_INCH, PlotConfig
+from golden_ratio_plot.config import PT_PER_INCH, PlotConfig
 from golden_ratio_plot.reader import SensitivityData
 from golden_ratio_plot.renderer.base import BaseRenderer
 
@@ -420,20 +421,7 @@ def _draw_panel(
 
     # ── X-axis ticks and limits ───────────────────────────────────────────────
     ax.set_xticks(x_pos)
-    x_tick_labels = list(data.x_values)
-    if n_cols > 1 and n_x > 5:
-        x_tick_labels = [
-            label if i % 2 == 0 or i == n_x - 1 else ""
-            for i, label in enumerate(x_tick_labels)
-        ]
-    # Five categorical ticks fit comfortably for integer labels in Fig. 13,
-    # but decimal labels such as 0.1--0.5 need a slightly smaller tick font in
-    # a three-panel IEEE column.  Keep all other typography unchanged.
-    longest_x_label = max((len(str(label)) for label in x_tick_labels), default=0)
-    x_tick_fs = fs
-    if n_cols > 1 and n_x >= 5:
-        x_tick_fs = max(5.0, fs - (1.0 if longest_x_label >= 3 else 0.5))
-    ax.set_xticklabels(x_tick_labels, fontsize=x_tick_fs)
+    ax.set_xticklabels(data.x_values, fontsize=fs)
     margin = 0.5 if n_x > 1 else 1.0
     ax.set_xlim(-margin, n_x - 1 + margin)
 
@@ -573,6 +561,58 @@ def _draw_panel(
     return ax2
 
 
+def _fit_x_tick_labels(fig: Figure, axes: List[Axes]) -> None:
+    """Thin crowded labels using final text extents; keep data and font sizes."""
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    for ax in axes:
+        labels = [label for label in ax.get_xticklabels() if label.get_text()]
+        if len(labels) < 2:
+            continue
+        boxes = [label.get_window_extent(renderer) for label in labels]
+        gap_px = labels[0].get_fontsize() * fig.dpi / PT_PER_INCH / 4.0
+        for stride in range(1, len(labels)):
+            keep = sorted(set(range(0, len(labels), stride)) | {len(labels) - 1})
+            if all(boxes[left].x1 + gap_px <= boxes[right].x0
+                   for left, right in zip(keep, keep[1:])):
+                for index, label in enumerate(labels):
+                    label.set_visible(index in keep)
+                break
+        else:
+            warnings.warn(
+                "Sensitivity x-axis endpoint labels do not fit. Increase "
+                "--width_pt or shorten the category labels.",
+                UserWarning,
+                stacklevel=2,
+            )
+
+
+def _layout_square_panels(
+    fig: Figure, axes: List[Axes], cfg: PlotConfig, *, w_pad: float, h_pad: float,
+) -> None:
+    """Fit square axes to the available width without scaling typography.
+
+    A short golden-rectangle canvas makes box-aspect shrink axes horizontally.
+    Recompute automatic height from the allocated subplot widths until the
+    square axes fill their slots; tight_layout measures the text each pass.
+    """
+    for _ in range(12):
+        fig.tight_layout(pad=0.2, w_pad=w_pad, h_pad=h_pad)
+        fig.canvas.draw()
+        if cfg.height_pt is not None:
+            return
+        height_in = max(
+            ax.get_position(original=True).width * fig.get_figwidth()
+            / ax.get_position(original=True).height
+            for ax in axes
+        )
+        if abs(height_in - fig.get_figheight()) * PT_PER_INCH < 0.05:
+            return
+        fig.set_figheight(height_in)
+    fig.tight_layout(pad=0.2, w_pad=w_pad, h_pad=h_pad)
+    fig.canvas.draw()
+
+
 def _bbox_to_fig(fig: Figure, bbox: Bbox) -> Bbox:
     return fig.transFigure.inverted().transform_bbox(bbox)
 
@@ -634,6 +674,15 @@ class SensitivityRenderer(BaseRenderer):
             "Use render_sensitivity(datasets) instead of render(data)."
         )
 
+    def _tight_bbox(self, fig: Figure, pad_inches: float) -> Bbox:
+        """Crop vertically while retaining the requested total export width."""
+        fig.canvas.draw()
+        tight = fig.get_tightbbox(fig.canvas.get_renderer())
+        return Bbox.from_extents(
+            0.0, tight.y0 - pad_inches,
+            self.config.width_in, tight.y1 + pad_inches,
+        )
+
     def render_sensitivity(self, datasets: List[SensitivityData]) -> None:
         """Build and save the sensitivity grid figure.
 
@@ -651,9 +700,9 @@ class SensitivityRenderer(BaseRenderer):
             preferred_cols=cfg.panel_cols if cfg.panel_cols > 1 else 0,
         )
 
-        # Each CELL (full subplot area) has aspect ratio φ:1.
+        # Provisional square cells; measured layout below adds text space.
         cell_w_pt = cfg.width_pt / n_cols
-        cell_h_pt = cell_w_pt / PHI
+        cell_h_pt = cell_w_pt
         fig_w_in  = cfg.width_in
         fig_h_in  = cfg.height_in if cfg.height_pt is not None else n_rows * cell_h_pt / PT_PER_INCH
 
@@ -666,12 +715,13 @@ class SensitivityRenderer(BaseRenderer):
             self._configure_ticks(ax)    # sets tick direction/size baseline
             twins.append(_draw_panel(fig, ax, data, cfg, n_cols=n_cols, col_idx=idx % n_cols))
 
-        # Match the ablation renderer: use a physical 1-pt target gap for the
+        # Match the ablation renderer: use a small physical target gap for the
         # initial layout, then measure and pack the rows precisely below.
         gap_pt = 0.5
         w_pad = 1.0 if n_cols == 2 else 0.2
-        fig.tight_layout(pad=0.2, w_pad=w_pad, h_pad=gap_pt / cfg.font_size_pt)
-        fig.canvas.draw()
+        _layout_square_panels(
+            fig, axs, cfg, w_pad=w_pad, h_pad=gap_pt / cfg.font_size_pt,
+        )
 
         # A one-row sensitivity figure uses the same shared group legend as
         # the top row of Fig. 13.  The original renderer only created this
@@ -842,5 +892,6 @@ class SensitivityRenderer(BaseRenderer):
                 _anchor_row_legend(fig, bottom_leg, _row_top(axs, n_cols, 1), gap_fig)
                 fig.canvas.draw()
 
+        _fit_x_tick_labels(fig, axs)
         self._save(fig)
         plt.close(fig)
