@@ -24,7 +24,22 @@ from golden_ratio_plot.utils.legend import (
     greedy_rows as _greedy_rows_util,
     make_legend_kw as _make_legend_kw,
 )
-from golden_ratio_plot.utils.ticks import nice_range
+from golden_ratio_plot.utils.ticks import (
+    apply_tick_formatter as _apply_tick_formatter,
+    decimal_places as _decimal_places,
+    nice_ceil as _nice_ceil,
+    nice_range,
+)
+from golden_ratio_plot.utils.xaxis import (
+    PARENT_BOUNDARY_PAD_PT as _PARENT_BOUNDARY_PAD_PT,
+    draw_panel_caption as _draw_panel_caption,
+    draw_parent_xlabels as _draw_parent_xlabels,
+    draw_two_level_xaxis_boundaries as _draw_two_level_xaxis_boundaries,
+    parent_separator_xs as _parent_separator_xs,
+    points_to_axes_y as _points_to_axes_y,
+    points_to_pixels as _points_to_pixels,
+    two_level_xaxis_label_layout as _two_level_xaxis_label_layout,
+)
 
 # ── Golden-ratio spacing constants ────────────────────────────────────────────
 # Spacing hierarchy:  group_gap : bar_gap : bar_width  =  φ² : φ : 1
@@ -50,7 +65,6 @@ _STRICT_TOLERANCE = 0.5
 
 # Fixed headroom above the tallest bar (or tallest value label) in pt.
 _TOP_PAD_PT = 5.0
-_PARENT_BOUNDARY_PAD_PT = 1.0
 _MULTI_LINE_STYLES = (
     ("#3c796c", "-", "o"),
     ("#af704d", "--", "^"),
@@ -181,6 +195,20 @@ class AblationRenderer(BaseRenderer):
         self._save(fig)
         plt.close(fig)
 
+    # ── Shared panel protocol (for mixed-mode vertical stacking) ─────────────
+
+    def draw_panel(self, fig: Figure, ax: Axes, data: AblationData, **kwargs) -> Dict:
+        return self._draw_content(
+            fig,
+            ax,
+            data,
+            line_data_override=kwargs.get("line_data_override"),
+            line_data_overrides=kwargs.get("line_data_overrides"),
+        )
+
+    def finalize_panel(self, fig: Figure, ax: Axes, state: Dict, renderer) -> None:
+        self._draw_finalize(fig, ax, state, renderer)
+
     # ── Internal draw phases ──────────────────────────────────────────────────
 
     def _draw(self, fig: Figure, ax: Axes, data: AblationData) -> None:
@@ -211,7 +239,8 @@ class AblationRenderer(BaseRenderer):
         :meth:`render_panels` to supply a different line CSV per panel.
         """
         cfg = self.config
-        colors = palette_from_config(data.n_labels, cfg.custom_palette, cfg.palette_hue)
+        palette_spec = cfg.custom_palette or getattr(data, "palette", [])
+        colors = palette_from_config(data.n_labels, palette_spec, cfg.palette_hue)
 
         # ── Load optional line-chart data ─────────────────────────────────────
         line_datasets: List[AblationData] = []
@@ -229,6 +258,11 @@ class AblationRenderer(BaseRenderer):
 
         for index, line_data in enumerate(line_datasets):
             axis_label, legend_key = _split_label_key(line_data.value_label)
+            if not legend_key:
+                if line_data.n_labels == 1 and line_data.labels[0]:
+                    legend_key = line_data.labels[0]
+                else:
+                    legend_key = axis_label
             if index == 0:
                 line_y_label = axis_label
             elif axis_label != line_y_label:
@@ -312,18 +346,13 @@ class AblationRenderer(BaseRenderer):
         ax.set_yticks(ticks)
 
         # ── Horizontal gridlines ──────────────────────────────────────────────
-        ax.set_axisbelow(True)
-        ax.yaxis.grid(
-            True,
-            linestyle="--",
-            linewidth=0.5,
-            color="#CCCCCC",
-            zorder=0,
-        )
+        self._configure_grid(ax, x=False, y=True)
 
-        # ── Line chart on twin right axis ─────────────────────────────────────
+        # ── Line chart on twin right axis (or shared left axis) ──────────────
         if line_datasets:
-            ax2 = ax.twinx()
+            line_ax = ax if cfg.share_y_axis else ax.twinx()
+            if not cfg.share_y_axis:
+                ax2 = line_ax
             for line_data, (line_color, linestyle, marker, _) in zip(line_datasets, line_specs):
                 if line_data.n_labels == 1:
                     line_label = line_data.labels[0]
@@ -342,7 +371,7 @@ class AblationRenderer(BaseRenderer):
                                     if i < len(data.groups):
                                         start, current = i, parent
                         for start, end in ranges:
-                            ax2.plot(
+                            line_ax.plot(
                                 group_centers[start:end], ys[start:end],
                                 color=line_color, linestyle=linestyle,
                                 linewidth=0.8, marker=marker, markersize=2.8,
@@ -355,40 +384,42 @@ class AblationRenderer(BaseRenderer):
                         ys = [line_data.data.get((group, label)) for label in data.labels]
                         if any(y is None for y in ys):
                             continue
-                        ax2.plot(
+                        line_ax.plot(
                             xs, ys, color=line_color, linestyle=linestyle,
                             linewidth=0.8, marker=marker, markersize=2.8,
                             markerfacecolor="white", markeredgecolor=line_color,
                             markeredgewidth=0.65, zorder=5,
                         )
 
-            if cfg.right_y_min is not None or cfg.right_y_max is not None:
-                right_min = cfg.right_y_min if cfg.right_y_min is not None else 0.0
-                right_max = cfg.right_y_max if cfg.right_y_max is not None else line_data_max
-                n_right_ticks = max(2, len(ticks))
-                right_step = (right_max - right_min) / (n_right_ticks - 1)
-                right_ticks = [right_min + i * right_step for i in range(n_right_ticks)]
-                ax2.set_ylim(right_min, right_max)
-                ax2.set_yticks(right_ticks)
-            else:
-                _, r_max_prov, r_ticks_prov = nice_range(
-                    0.0, line_data_max, n=cfg.y_ticks, top_padding_intervals=0.618
-                )
-                ax2.set_ylim(0.0, r_max_prov)
-                ax2.set_yticks(r_ticks_prov)
-            ax2.set_ylabel(line_y_label, fontsize=max(xlbl_fontsize, cfg.font_size_pt))
-            ax2.tick_params(
-                axis="y", which="major",
-                direction="out",
-                width=cfg.spine_linewidth_pt,
-                length=3.0,
-            )
-            ax2.tick_params(axis="y", which="minor", length=0)
-            # Hide duplicate spines; keep only the right spine
-            for s in ("top", "bottom", "left"):
-                ax2.spines[s].set_visible(False)
-            ax2.spines["right"].set_linewidth(cfg.spine_linewidth_pt)
-            ax2.spines["right"].set_clip_on(False)
+            if ax2 is not None:
+                if cfg.right_y_min is not None or cfg.right_y_max is not None:
+                    right_min = cfg.right_y_min if cfg.right_y_min is not None else 0.0
+                    right_max = cfg.right_y_max if cfg.right_y_max is not None else line_data_max
+                    if cfg.exact_y_ticks:
+                        n_right_ticks = max(2, len(ticks))
+                        right_step = (right_max - right_min) / (n_right_ticks - 1)
+                        right_ticks = [right_min + i * right_step for i in range(n_right_ticks)]
+                    else:
+                        from golden_ratio_plot.utils.ticks import nice_ticks
+                        right_ticks = [
+                            t for t in nice_ticks(right_min, right_max, n=cfg.y_ticks)
+                            if right_min - 1e-9 <= t <= right_max + 1e-9
+                        ]
+                        if not right_ticks:
+                            right_ticks = [right_min, right_max]
+                    ax2.set_ylim(right_min, right_max)
+                    ax2.set_yticks(right_ticks)
+                else:
+                    _, r_max_prov, r_ticks_prov = nice_range(
+                        0.0, line_data_max, n=cfg.y_ticks, top_padding_intervals=0.618
+                    )
+                    if line_data_max > 0:
+                        r_max_prov = max(r_max_prov, line_data_max * 1.15)
+                    ax2.set_ylim(0.0, r_max_prov)
+                    ax2.set_yticks(r_ticks_prov)
+                ylabel_fs = cfg.label_font_size_pt if cfg.label_font_size_pt is not None else max(xlbl_fontsize, cfg.font_size_pt)
+                ax2.set_ylabel(line_y_label, fontsize=ylabel_fs)
+                self._configure_twin_axis(ax2)
 
         # ── X-axis ticks & group labels ───────────────────────────────────────
         ax.set_xticks(group_centers)
@@ -439,38 +470,20 @@ class AblationRenderer(BaseRenderer):
 
         # ── Axis labels ───────────────────────────────────────────────────────
         left_y_label, _ = _split_label_key(data.value_label)
-        ax.set_ylabel(left_y_label, fontsize=max(xlbl_fontsize, cfg.font_size_pt))
+        ylabel_fs = cfg.label_font_size_pt if cfg.label_font_size_pt is not None else max(xlbl_fontsize, cfg.font_size_pt)
+        ax.set_ylabel(left_y_label, fontsize=ylabel_fs)
 
         # ── Subfigure caption (below x-axis tick labels) ──────────────────────
-        if data.caption:
-            if cfg.two_level_xaxis and data.major_group:
-                # Anchor the caption to the parent-label row with a physical
-                # point offset.  An x-axis label makes tight_layout exchange
-                # label padding for axes height because the parent labels are
-                # custom artists, producing an unnecessarily large gap.
-                caption_transform = offset_copy(
-                    ax.transAxes,
-                    fig=fig,
-                    x=0.0,
-                    y=-(xlbl_fontsize + cfg.panel_caption_pad_pt),
-                    units="points",
-                )
-                ax.text(
-                    0.5,
-                    parent_y,
-                    data.caption,
-                    transform=caption_transform,
-                    ha="center",
-                    va="top",
-                    fontsize=xlbl_fontsize + 1,
-                    clip_on=False,
-                )
-            else:
-                ax.set_xlabel(
-                    data.caption,
-                    fontsize=xlbl_fontsize + 1,
-                    labelpad=0.5,
-                )
+        _draw_panel_caption(
+            fig,
+            ax,
+            data.caption,
+            xlbl_fontsize=xlbl_fontsize,
+            caption_font_size_pt=cfg.caption_font_size_pt,
+            two_level_parent_y=parent_y if (cfg.two_level_xaxis and data.major_group) else None,
+            panel_caption_pad_pt=cfg.panel_caption_pad_pt,
+            xlabel_pad=0.5,
+        )
 
         # ── Legend — phase 1: create rows at initial y=1.01 ──────────────────
         color_labels = list(data.labels)
@@ -484,9 +497,10 @@ class AblationRenderer(BaseRenderer):
         elif data.legend_note and not cfg.inline_legend_note:
             mapping_labels = [data.legend_note]
 
+        leg_fs = min(xlbl_fontsize, cfg.font_size_pt)
         all_legs, n_color_rows = _draw_legend_init(
             fig, ax, colors, color_labels, mapping_labels, cfg,
-            font_size=xlbl_fontsize,
+            font_size=leg_fs,
             line_specs=line_specs,
             legend_note=data.legend_note if cfg.inline_legend_note else "",
         )
@@ -504,6 +518,7 @@ class AblationRenderer(BaseRenderer):
             "all_legs": all_legs,
             "n_color_rows": n_color_rows,
             "xlbl_fontsize": xlbl_fontsize,
+            "ref_lines": data.ref_lines,
         }
 
     def _draw_finalize(
@@ -540,6 +555,8 @@ class AblationRenderer(BaseRenderer):
         final_ticks = [t for t in ticks if t <= axis_max_tight + tick_step * 1e-9]
         ax.set_ylim(cur_ymin, axis_max_tight)
         ax.set_yticks(final_ticks)
+        if cfg.y_tick_suffix:
+            _apply_tick_formatter(ax.yaxis, step=tick_step, suffix=cfg.y_tick_suffix)
 
         # ── Reposition legend rows (measure real pixel heights first) ──────────
         _finalize_legend_rows(ax, all_legs, n_color_rows, renderer)
@@ -549,12 +566,22 @@ class AblationRenderer(BaseRenderer):
             if cfg.right_y_min is not None or cfg.right_y_max is not None:
                 right_ymin = cfg.right_y_min if cfg.right_y_min is not None else 0.0
                 right_ymax = cfg.right_y_max if cfg.right_y_max is not None else line_data_max
-                n_right_ticks = max(2, len(final_ticks))
-                right_step = (right_ymax - right_ymin) / (n_right_ticks - 1)
-                right_ticks = [right_ymin + i * right_step for i in range(n_right_ticks)]
+                if cfg.exact_y_ticks:
+                    n_right_ticks = max(2, len(final_ticks))
+                    right_step = (right_ymax - right_ymin) / (n_right_ticks - 1)
+                    right_ticks = [right_ymin + i * right_step for i in range(n_right_ticks)]
+                else:
+                    from golden_ratio_plot.utils.ticks import nice_ticks
+                    right_ticks = [
+                        t for t in nice_ticks(right_ymin, right_ymax, n=cfg.y_ticks)
+                        if right_ymin - 1e-9 <= t <= right_ymax + 1e-9
+                    ]
+                    if not right_ticks:
+                        right_ticks = [right_ymin, right_ymax]
+                    right_step = (right_ticks[1] - right_ticks[0]) if len(right_ticks) >= 2 else (right_ymax - right_ymin)
                 ax2.set_ylim(right_ymin, right_ymax)
                 ax2.set_yticks(right_ticks)
-                dp = _decimal_places(right_step)
+                r_step = right_step
             else:
                 left_step = (
                     (final_ticks[1] - final_ticks[0]) if len(final_ticks) >= 2 else 1.0
@@ -568,8 +595,18 @@ class AblationRenderer(BaseRenderer):
                 right_ticks = [i * nice_right_step for i in range(len(final_ticks))]
                 ax2.set_ylim(0.0, right_ymax)
                 ax2.set_yticks(right_ticks)
-                dp = _decimal_places(nice_right_step)
-            ax2.yaxis.set_major_formatter(_mticker.FormatStrFormatter(f"%.{dp}f"))
+                r_step = nice_right_step
+            _apply_tick_formatter(ax2.yaxis, step=r_step, suffix=cfg.right_y_tick_suffix)
+
+        # ── Unified reference lines (left hline, right hline, vline) ──────────
+        if not state.get("_refs_drawn"):
+            self._draw_ref_lines(
+                ax,
+                state.get("ref_lines", ()),
+                ax2=ax2,
+                font_size=cfg.font_size_pt,
+            )
+            state["_refs_drawn"] = True
 
         # ── Vertically centre short x-tick labels within the tallest label's space ─
         xlbl_fs = state.get("xlbl_fontsize", cfg.font_size_pt)
@@ -624,137 +661,6 @@ def _compute_positions(
             separator_xs.append(cell_start + cell)
 
     return all_positions, group_centers, separator_xs, cell
-
-
-def _draw_parent_xlabels(
-    ax: Axes,
-    groups: List[str],
-    group_centers: List[float],
-    parent_map: Dict[str, str],
-    *,
-    fontsize: float,
-    y: float,
-) -> None:
-    """Draw parent labels centered under consecutive child groups."""
-    if not groups:
-        return
-    start = 0
-    current = parent_map.get(groups[0], groups[0])
-    trans = ax.get_xaxis_transform()
-    for i in range(1, len(groups) + 1):
-        parent = parent_map.get(groups[i], groups[i]) if i < len(groups) else None
-        if parent != current:
-            cx = (group_centers[start] + group_centers[i - 1]) / 2.0
-            ax.text(
-                cx, y, current,
-                transform=trans,
-                ha="center",
-                va="top",
-                fontsize=fontsize,
-                fontweight="normal",
-                clip_on=False,
-            )
-            if i < len(groups):
-                start = i
-                current = parent_map.get(groups[i], groups[i])
-
-
-def _two_level_xaxis_label_layout(
-    fig: Figure,
-    ax: Axes,
-    fontsize: float,
-    *,
-    gap_pt: float = 2.0,
-) -> Tuple[float, float]:
-    """Place the parent-label row at a fixed physical gap below child labels."""
-    fig.canvas.draw()
-    renderer = fig.canvas.get_renderer()
-    axes_bbox = ax.get_window_extent(renderer)
-    tick_labels = [
-        label for label in ax.get_xticklabels()
-        if label.get_text().strip()
-    ]
-    if axes_bbox.height <= 0 or not tick_labels:
-        line_h_axes = _points_to_axes_y(fig, ax, fontsize * 1.25)
-        gap_axes = _points_to_axes_y(fig, ax, gap_pt)
-        parent_y = -line_h_axes - gap_axes
-        return parent_y, parent_y - line_h_axes
-
-    child_bottom_px = min(
-        label.get_window_extent(renderer).y0
-        for label in tick_labels
-    )
-    parent_top_px = child_bottom_px - _points_to_pixels(fig, gap_pt)
-    parent_y = ax.transAxes.inverted().transform(
-        (axes_bbox.x0, parent_top_px)
-    )[1]
-    parent_bottom_px = parent_top_px - _points_to_pixels(
-        fig,
-        fontsize * 1.15 + _PARENT_BOUNDARY_PAD_PT,
-    )
-    parent_bottom_y = ax.transAxes.inverted().transform(
-        (axes_bbox.x0, parent_bottom_px)
-    )[1]
-    return parent_y, parent_bottom_y
-
-
-def _points_to_pixels(fig: Figure, points: float) -> float:
-    return points * fig.dpi / 72.0
-
-
-def _points_to_axes_y(fig: Figure, ax: Axes, points: float) -> float:
-    renderer = fig.canvas.get_renderer()
-    axes_bbox = ax.get_window_extent(renderer)
-    if axes_bbox.height <= 0:
-        return 0.0
-    return _points_to_pixels(fig, points) / axes_bbox.height
-
-
-def _parent_separator_xs(
-    groups: List[str],
-    separator_xs: List[float],
-    parent_map: Dict[str, str],
-) -> List[float]:
-    """Return separators only where adjacent child groups change parent."""
-    parent_separators: List[float] = []
-    for i, sx in enumerate(separator_xs):
-        left_parent = parent_map.get(groups[i], groups[i])
-        right_parent = parent_map.get(groups[i + 1], groups[i + 1])
-        if left_parent != right_parent:
-            parent_separators.append(sx)
-    return parent_separators
-
-
-def _draw_two_level_xaxis_boundaries(
-    ax: Axes,
-    groups: List[str],
-    separator_xs: List[float],
-    parent_map: Dict[str, str],
-    *,
-    x_min: float,
-    x_max: float,
-    linewidth: float,
-    bottom: float = -0.205,
-) -> None:
-    """Extend separators into the two-level x-axis label area."""
-    trans = ax.get_xaxis_transform()
-    parent_boundaries = [x_min, x_max]
-    for i, sx in enumerate(separator_xs):
-        left_parent = parent_map.get(groups[i], groups[i])
-        right_parent = parent_map.get(groups[i + 1], groups[i + 1])
-        if left_parent != right_parent:
-            parent_boundaries.append(sx)
-
-    for sx in parent_boundaries:
-        ax.plot(
-            [sx, sx],
-            [0.0, bottom],
-            transform=trans,
-            color="black",
-            linewidth=linewidth,
-            clip_on=False,
-            zorder=4,
-        )
 
 
 # ── Group label helpers ───────────────────────────────────────────────────────
@@ -957,29 +863,6 @@ def _pad_to_uniform_lines(labels: List[str]) -> List[str]:
     return list(labels)
 
 
-# ── Axis-scale helpers ────────────────────────────────────────────────────────
-
-def _nice_ceil(x: float) -> float:
-    """Return the smallest value of the form {1, 2, 2.5, 5} × 10^n that is ≥ x."""
-    if x <= 0:
-        return 1.0
-    exp = math.floor(math.log10(x))
-    base = 10.0 ** exp
-    for k in (1.0, 2.0, 2.5, 5.0, 10.0):
-        candidate = k * base
-        if candidate >= x - abs(x) * 1e-9:
-            return candidate
-    return 10.0 * base
-
-
-def _decimal_places(step: float) -> int:
-    """Number of decimal places required to represent *step* without rounding."""
-    for d in range(6):
-        if abs(round(step * 10 ** d) - step * 10 ** d) < 1e-9:
-            return d
-    return 2
-
-
 # ── Label / key helpers ───────────────────────────────────────────────────────
 
 def _split_label_key(text: str) -> Tuple[str, str]:
@@ -994,7 +877,10 @@ def _split_label_key(text: str) -> Tuple[str, str]:
     if not m:
         return stripped, ""
     suffix = m.group(2).strip()
-    if suffix in {"%", "ms", "s", "J", "W", "FPS"}:
+    if suffix in {
+        "%", "ms", "s", "J", "W", "FPS",
+        "KB", "MB", "GB", "MB/frame", "ms/frame", "dB", "×",
+    }:
         return stripped, ""
     return m.group(1).strip(), suffix
 
@@ -1007,10 +893,14 @@ def _greedy_rows(
     cfg: "PlotConfig",
     font_size: Optional[float] = None,
 ) -> List[Tuple[list, List[str]]]:
-    """Delegate to :func:`utils.legend.greedy_rows` using the axes-width budget."""
+    """Delegate to :func:`utils.legend.greedy_rows` using the available legend width."""
     fs = font_size if font_size is not None else cfg.font_size_pt
     panel_cols = max(1, int(getattr(cfg, "panel_cols", 1)))
-    width_pt = cfg.width_pt * _AXES_WIDTH_FRACTION / panel_cols
+    width_pt = (
+        cfg.width_pt
+        if panel_cols == 1
+        else cfg.width_pt * _AXES_WIDTH_FRACTION / panel_cols
+    )
     return _greedy_rows_util(labels, handles, width_pt, fs)
 
 

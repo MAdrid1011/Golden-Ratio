@@ -16,13 +16,20 @@ import argparse
 import sys
 
 from golden_ratio_plot.config import PlotConfig
-from golden_ratio_plot.reader import read_csv, read_decomp_csv, read_sensitivity_csv
+from golden_ratio_plot.reader import (
+    read_cdf_csv,
+    read_csv,
+    read_decomp_csv,
+    read_sensitivity_csv,
+)
 from golden_ratio_plot.renderer.ablation import AblationRenderer
+from golden_ratio_plot.renderer.cdf import CdfRenderer
 from golden_ratio_plot.renderer.compose import ComposeRenderer
 from golden_ratio_plot.renderer.decomp import DecompRenderer
 from golden_ratio_plot.renderer.sensitivity import SensitivityRenderer
+from golden_ratio_plot.renderer.stack import MultiPanelStackRenderer, STACKABLE_MODES
 
-_MODES = ("ablation", "decomp", "sensitivity", "compose")
+_MODES = ("ablation", "decomp", "sensitivity", "cdf", "compose")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -58,6 +65,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Output formats to produce (default: pdf png).")
     p.add_argument("--mode", default="ablation", choices=_MODES,
                    help="Standard CSV chart mode; compose is an advanced JSON fallback.")
+    p.add_argument("--modes", nargs="+", default=[], choices=STACKABLE_MODES,
+                   metavar="MODE",
+                   help="Per-panel modes paired with --inputs to vertically stack "
+                        "heterogeneous standard CSV panels (e.g. --modes ablation cdf).")
 
     # Both axis labels come from the CSV:
     #   y-axis → value-column header (e.g. "Accuracy (%)")
@@ -95,6 +106,43 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Suffix appended to left y-axis tick labels.")
     p.add_argument("--right_y_tick_suffix", default="",
                    help="Suffix appended to right y-axis tick labels.")
+    p.add_argument("--right_hline", type=float, default=None,
+                   help="Draw a horizontal reference line at this value on the right y-axis.")
+    p.add_argument("--right_hline_label", default="",
+                   help="Optional label for --right_hline (placed along the reference line).")
+    p.add_argument("--hline", type=float, default=None,
+                   help="Draw a horizontal reference line at this value on the left y-axis (shared across modes).")
+    p.add_argument("--hline_label", default="",
+                   help="Optional label for --hline.")
+    p.add_argument("--hline_pos", default="",
+                   help="Optional label placement hint for --hline (e.g. left, right, above, below).")
+    p.add_argument("--vline", type=float, default=None,
+                   help="Draw a vertical reference line at this value on the x-axis (shared across modes).")
+    p.add_argument("--vline_label", default="",
+                   help="Optional label for --vline.")
+    p.add_argument("--vline_pos", default="",
+                   help="Optional label placement hint for --vline (e.g. left, right, top, mid, bottom).")
+    p.add_argument("--ref_color", default="#C62828",
+                   help="Color for CLI horizontal/vertical reference lines.")
+    p.add_argument("--ref_linestyle", default="--",
+                   help="Linestyle for CLI horizontal/vertical reference lines.")
+    p.add_argument("--x_min", type=float, default=None,
+                   help="Explicit x-axis lower bound (continuous-x modes such as cdf).")
+    p.add_argument("--x_max", type=float, default=None,
+                   help="Explicit x-axis upper bound (continuous-x modes such as cdf).")
+    p.add_argument("--x_ticks", type=int, default=5,
+                   help="Target number of x-axis ticks (continuous-x modes such as cdf).")
+    p.add_argument("--x_tick_suffix", default="",
+                   help="Suffix appended to x-axis tick labels.")
+    p.add_argument("--xlabel_inside", action="store_true",
+                   help="Place continuous x-axis title inside bottom-right corner to save vertical height.")
+    p.add_argument("--legend_loc", default="above",
+                   choices=("above", "inside_lower_right", "inside_upper_right", "inside_lower_left", "inside_upper_left"),
+                   help="Legend placement for curve modes such as cdf (default: above).")
+    p.add_argument("--cdf_unit", default="percent", choices=("percent", "fraction"),
+                   help="Empirical CDF y-axis scale: percent (0–100) or fraction (0–1).")
+    p.add_argument("--share_y_axis", action="store_true",
+                   help="Plot overlaid --input_line/--input_lines on the shared left y-axis instead of a twin right axis.")
 
     # ── Display options ───────────────────────────────────────────────────────
     p.add_argument("--show_values", action="store_true",
@@ -167,6 +215,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Tick-label and legend font size in pt (ACM minimum: 7).")
     p.add_argument("--label_font_size_pt", type=float, default=None,
                    help="Axis-label font size in pt (default: font_size_pt + 2).")
+    p.add_argument("--caption_font_size_pt", type=float, default=None,
+                   help="Subfigure/panel caption font size in pt (default: axis label size + 1).")
 
     # ── Color ─────────────────────────────────────────────────────────────────
     p.add_argument("--palette_hue", type=float, default=210.0,
@@ -200,6 +250,7 @@ def main(argv: list[str] | None = None) -> int:
         layout_pad=args.layout_pad,
         font_size_pt=args.font_size_pt,
         label_font_size_pt=args.label_font_size_pt,
+        caption_font_size_pt=args.caption_font_size_pt,
         y_ticks=args.y_ticks,
         exact_y_ticks=args.exact_y_ticks,
         y_min=args.y_min,
@@ -208,6 +259,24 @@ def main(argv: list[str] | None = None) -> int:
         right_y_max=args.right_y_max,
         y_tick_suffix=args.y_tick_suffix,
         right_y_tick_suffix=args.right_y_tick_suffix,
+        right_hline=args.right_hline,
+        right_hline_label=args.right_hline_label,
+        hline=args.hline,
+        hline_label=args.hline_label,
+        hline_pos=args.hline_pos,
+        vline=args.vline,
+        vline_label=args.vline_label,
+        vline_pos=args.vline_pos,
+        ref_color=args.ref_color,
+        ref_linestyle=args.ref_linestyle,
+        x_min=args.x_min,
+        x_max=args.x_max,
+        x_ticks=args.x_ticks,
+        x_tick_suffix=args.x_tick_suffix,
+        xlabel_inside=args.xlabel_inside,
+        legend_loc=args.legend_loc,
+        cdf_unit=args.cdf_unit,
+        share_y_axis=args.share_y_axis,
         show_values=args.show_values,
         two_level_xaxis=args.two_level_xaxis,
         panel_cols=max(1, args.panel_cols),
@@ -239,7 +308,20 @@ def main(argv: list[str] | None = None) -> int:
         custom_palette=args.palette,
     )
 
-    if config.mode == "ablation":
+    if args.modes:
+        if not args.inputs:
+            parser.error("--modes requires --inputs with one CSV per mode.")
+        if len(args.modes) != len(args.inputs):
+            parser.error(
+                f"--modes count ({len(args.modes)}) must match --inputs count ({len(args.inputs)})."
+            )
+        renderer = MultiPanelStackRenderer(config)
+        renderer.render_stack(
+            list(zip(args.modes, args.inputs)),
+            line_paths=args.input_lines or None,
+        )
+
+    elif config.mode == "ablation":
         renderer = AblationRenderer(config)
         if args.inputs:
             datasets = [read_csv(f) for f in args.inputs]
@@ -266,7 +348,12 @@ def main(argv: list[str] | None = None) -> int:
             renderer.render_panels(datasets)
         else:
             data = read_decomp_csv(config.input)
-            renderer.render(data)
+            if args.input_lines:
+                if args.input_line:
+                    parser.error("use either --input_line or --input_lines, not both")
+                renderer.render_with_lines(data, [read_csv(path) for path in args.input_lines])
+            else:
+                renderer.render(data)
 
     elif config.mode == "sensitivity":
         renderer = SensitivityRenderer(config)
@@ -275,6 +362,18 @@ def main(argv: list[str] | None = None) -> int:
         else:
             datasets = [read_sensitivity_csv(config.input)]
         renderer.render_sensitivity(datasets)
+
+    elif config.mode == "cdf":
+        renderer = CdfRenderer(config)
+        if args.inputs:
+            datasets = [
+                read_cdf_csv(f, cdf_unit=config.cdf_unit)
+                for f in args.inputs
+            ]
+            renderer.render_panels(datasets)
+        else:
+            data = read_cdf_csv(config.input, cdf_unit=config.cdf_unit)
+            renderer.render(data)
 
     elif config.mode == "compose":
         if args.inputs:

@@ -20,8 +20,11 @@ permission is denied, continue with the existing modes and strategies.
 | Grouped bars, ablation, method comparison | `--mode ablation` (default) |
 | Stacked bars, component breakdown, solid vs. stacked comparison | `--mode decomp` |
 | Parameter sweeps, dual-axis curves, supported bar/line combinations | `--mode sensitivity` |
+| Cumulative distribution curves (CDF) / continuous distributions | `--mode cdf` |
 | Multiple panels of the same kind | That mode's `--inputs`; `--panel_cols` when needed |
-| Bars with right-axis lines | ablation `--input_line` / `--input_lines` |
+| Stacked heterogeneous standard panels (e.g. bars + CDF) | `--modes ablation cdf --inputs a.csv b.csv` |
+| Shared threshold reference lines (all modes) | CSV `__hline__`/`__vline__` or CLI `--hline`/`--vline` |
+| Bars with right-axis lines | ablation / decomp `--input_line` / `--input_lines` |
 | Parent/child category labels | ablation / decomp `--two_level_xaxis` |
 
 Multiple panels, crowded legends, or spacing adjustments do not by themselves

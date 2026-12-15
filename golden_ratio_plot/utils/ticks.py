@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import math
-from typing import List
+from typing import List, Optional
+
+import matplotlib.ticker as mticker
+from matplotlib.axis import Axis
 
 
 def nice_ticks(
@@ -77,6 +80,54 @@ def nice_range(
     # Keep only ticks that fall within the visible range.
     ticks = [t for t in ticks if t <= axis_max + tick_step * 1e-9]
     return axis_min, axis_max, ticks
+
+
+def nice_ceil(x: float) -> float:
+    """Return the smallest value of the form {1, 2, 2.5, 5} × 10^n that is ≥ x."""
+    if x <= 0:
+        return 1.0
+    exp = math.floor(math.log10(x))
+    base = 10.0 ** exp
+    for k in (1.0, 2.0, 2.5, 5.0, 10.0):
+        candidate = k * base
+        if candidate >= x - abs(x) * 1e-9:
+            return candidate
+    return 10.0 * base
+
+
+def decimal_places(step: float) -> int:
+    """Number of decimal places required to represent *step* without rounding."""
+    for d in range(6):
+        if abs(round(step * 10 ** d) - step * 10 ** d) < 1e-9:
+            return d
+    return 2
+
+
+def apply_tick_formatter(
+    axis: Axis,
+    *,
+    step: Optional[float] = None,
+    suffix: str = "",
+) -> None:
+    """Apply clean numeric tick formatting with an optional unit suffix."""
+    if step is not None:
+        dp = decimal_places(step)
+        if suffix:
+            axis.set_major_formatter(
+                mticker.FuncFormatter(
+                    lambda v, _, _dp=dp, _s=suffix: f"{v:.{_dp}f}{_s}"
+                )
+            )
+        else:
+            axis.set_major_formatter(mticker.FormatStrFormatter(f"%.{dp}f"))
+    elif suffix:
+        axis.set_major_formatter(
+            mticker.FuncFormatter(
+                lambda v, _, _s=suffix: (
+                    f"{v:.0f}" if abs(v - round(v)) < 1e-9 else f"{v:g}"
+                ) + _s
+            )
+        )
 
 
 # ── Internal helpers ──────────────────────────────────────────────────────────
