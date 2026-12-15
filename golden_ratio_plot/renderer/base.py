@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Tuple
+from typing import Dict, Iterable, Optional, Tuple
 
 import matplotlib
 import matplotlib.pyplot as plt
@@ -11,6 +11,11 @@ from matplotlib.figure import Figure
 from matplotlib.transforms import Bbox
 
 from golden_ratio_plot.config import PlotConfig
+from golden_ratio_plot.utils.annotations import (
+    RefLine,
+    collect_ref_lines,
+    draw_ref_lines,
+)
 
 # Use the non-interactive Agg backend so the script works headlessly.
 matplotlib.use("Agg")
@@ -113,6 +118,73 @@ class BaseRenderer(ABC):
             left=True,
             bottom=True,
         )
+
+    # ── Shared panel protocol & visual helpers ───────────────────────────────
+
+    def draw_panel(self, fig: Figure, ax: Axes, data: object, **kwargs) -> Dict:
+        """Phase 1 panel hook used by multi-panel / mixed-mode stack renderers.
+
+        Subclasses override this to draw onto an externally created ``ax`` and
+        return a state dict consumed by :meth:`finalize_panel`.
+        """
+        self._draw(fig, ax, data)
+        return {}
+
+    def finalize_panel(self, fig: Figure, ax: Axes, state: Dict, renderer) -> None:
+        """Phase 2 panel hook called after ``tight_layout()`` + ``canvas.draw()``."""
+        return None
+
+    def _configure_grid(
+        self,
+        ax: Axes,
+        *,
+        x: bool = False,
+        y: bool = True,
+        color: str = "#CCCCCC",
+    ) -> None:
+        """Apply consistent ACM dashed background gridlines."""
+        ax.set_axisbelow(True)
+        if y:
+            ax.yaxis.grid(True, linestyle="--", linewidth=0.5, color=color, zorder=0)
+        if x:
+            ax.xaxis.grid(True, linestyle="--", linewidth=0.5, color=color, zorder=0)
+
+    def _configure_twin_axis(self, ax2: Axes, *, pad: Optional[float] = None) -> None:
+        """Style a twin right y-axis consistently with the primary axes."""
+        cfg = self.config
+        kw = dict(
+            axis="y",
+            which="major",
+            direction="out",
+            width=cfg.spine_linewidth_pt,
+            length=3.0,
+            right=True,
+            left=False,
+        )
+        if pad is not None:
+            kw["pad"] = pad
+        ax2.tick_params(**kw)
+        ax2.tick_params(axis="y", which="minor", length=0)
+        for spine_name in ("top", "bottom", "left"):
+            ax2.spines[spine_name].set_visible(False)
+        ax2.spines["right"].set_visible(True)
+        ax2.spines["right"].set_linewidth(cfg.spine_linewidth_pt)
+        ax2.spines["right"].set_clip_on(False)
+
+    def _draw_ref_lines(
+        self,
+        ax: Axes,
+        data_refs: Iterable[RefLine] = (),
+        *,
+        ax2: Optional[Axes] = None,
+        font_size: Optional[float] = None,
+    ) -> None:
+        """Draw CSV- and CLI-configured horizontal/vertical reference lines."""
+        refs = collect_ref_lines(data_refs, self.config)
+        if not refs:
+            return
+        fs = font_size if font_size is not None else self.config.font_size_pt
+        draw_ref_lines(ax, refs, font_size=fs, ax2=ax2)
 
     # ── Output ────────────────────────────────────────────────────────────────
 

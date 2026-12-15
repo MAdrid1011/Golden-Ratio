@@ -3,7 +3,9 @@ from __future__ import annotations
 import csv
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+
+from golden_ratio_plot.utils.annotations import RefLine, parse_refline_tokens
 
 
 @dataclass
@@ -26,6 +28,8 @@ class AblationData:
     legend_note: str = ""
     major_group: Dict[str, str] = field(default_factory=dict)
     minor_group: Dict[str, str] = field(default_factory=dict)
+    ref_lines: List[RefLine] = field(default_factory=list)
+    palette: List[str] = field(default_factory=list)
 
     @property
     def n_groups(self) -> int:
@@ -78,17 +82,42 @@ def read_csv(path: str | Path) -> AblationData:
         legend_note = ""
         major_group: Dict[str, str] = {}
         minor_group: Dict[str, str] = {}
+        ref_lines: List[RefLine] = []
+        palette: List[str] = []
         for i, row in enumerate(reader, start=2):
-            group = row["group"].strip()
-            label = row["label"].strip()
-            raw_value = row[value_col].strip()
+            group = (row.get("group") or "").strip()
+            label = (row.get("label") or "").strip()
+            raw_value = (row.get(value_col) or "").strip()
 
-            # Metadata rows: group starts with "__" (e.g. "__caption__")
+            # Metadata rows: group starts with "__" (e.g. "__caption__", "__hline__")
             if group.startswith("__"):
+                extra_vals = [
+                    (row.get(col) or "").strip()
+                    for col in fieldnames
+                    if col != "group"
+                ]
+                extra_vals.extend(
+                    s.strip() for s in (row.get(None) or []) if s and s.strip()
+                )
                 if group == "__caption__":
-                    caption = raw_value
+                    caption = raw_value or label
                 elif group == "__legend__":
                     legend_note = label or raw_value
+                elif group == "__palette__":
+                    for tok in extra_vals:
+                        palette.extend(t for t in tok.replace(",", " ").split() if t)
+                elif group == "__hline__":
+                    ref = parse_refline_tokens(extra_vals, axis="y")
+                    if ref is not None:
+                        ref_lines.append(ref)
+                elif group == "__right_hline__":
+                    ref = parse_refline_tokens(extra_vals, axis="y2")
+                    if ref is not None:
+                        ref_lines.append(ref)
+                elif group == "__vline__":
+                    ref = parse_refline_tokens(extra_vals, axis="x")
+                    if ref is not None:
+                        ref_lines.append(ref)
                 continue
 
             if not group or not label:
@@ -126,6 +155,8 @@ def read_csv(path: str | Path) -> AblationData:
         legend_note=legend_note,
         major_group=major_group,
         minor_group=minor_group,
+        ref_lines=ref_lines,
+        palette=palette,
     )
 
 
@@ -161,7 +192,9 @@ class SensitivityData:
     right_mode: str = "variation"  # "variation" | "stable"
     interp_pts: int = 0            # extra points between each pair (0 = off)
     left_plot: str = "line"        # "line" | "bar_first" | "bar_grouped"
-    right_plot: str = "all"        # "all" | "first"
+    right_plot: str = "all"        # "all" | "first" | "none"
+    x_scale: str = "category"      # "category" | "linear"
+    ref_lines: List[RefLine] = field(default_factory=list)
 
     @property
     def n_groups(self) -> int:
@@ -238,14 +271,14 @@ def read_sensitivity_csv(path: str | Path) -> SensitivityData:
             raise ValueError("Sensitivity CSV must have an 'x' column.")
         reserved = {"group", "x"}
         value_cols = [f for f in fieldnames if f.strip().lower() not in reserved]
-        if len(value_cols) < 2:
+        if len(value_cols) < 1:
             raise ValueError(
-                f"Sensitivity CSV must have at least 2 value columns (left and right); "
+                f"Sensitivity CSV must have at least 1 value column; "
                 f"found {len(value_cols)}: {value_cols}."
             )
         left_col = value_cols[0]
         right_cols = value_cols[1:]
-        right_col = right_cols[0]
+        right_col = right_cols[0] if right_cols else ""
 
         # Collect raw rows first so we can align all groups to the same x_values
         rows: List[Tuple[str, str, float, List[float]]] = []
@@ -255,20 +288,25 @@ def read_sensitivity_csv(path: str | Path) -> SensitivityData:
         right_mode = "variation"
         interp_pts = 0
         left_plot = "line"
-        right_plot = "all"
+        right_plot = "all" if right_cols else "none"
+        x_scale = "category"
         right_label_override = ""
+        ref_lines: List[RefLine] = []
 
         for i, row in enumerate(reader, start=2):
-            group = row["group"].strip()
-            x_raw = row["x"].strip()
-            left_raw = (row[left_col] or "").strip()
-            right_raw = (row[right_col] or "").strip()
+            group = (row.get("group") or "").strip()
+            x_raw = (row.get("x") or "").strip()
+            left_raw = (row.get(left_col) or "").strip()
+            right_raw = (row.get(right_col) or "").strip() if right_col else ""
             extra_right_raw = [
-                (row[col] or "").strip()
+                (row.get(col) or "").strip()
                 for col in right_cols[1:]
             ]
 
             if group.startswith("__"):
+                meta_vals = [x_raw, left_raw, right_raw] + extra_right_raw + [
+                    s.strip() for s in (row.get(None) or []) if s and s.strip()
+                ]
                 if group == "__caption__":
                     caption = left_raw or right_raw
                 elif group == "__xlabel__":
@@ -287,10 +325,24 @@ def read_sensitivity_csv(path: str | Path) -> SensitivityData:
                     left_plot = (left_raw or right_raw or "line").lower()
                 elif group == "__rightplot__":
                     right_plot = (left_raw or right_raw or "all").lower()
+                elif group == "__xscale__":
+                    x_scale = (x_raw or left_raw or right_raw or "category").lower()
                 elif group == "__rightlabel__":
                     right_label_override = left_raw or right_raw or next(
                         (v for v in extra_right_raw if v), ""
                     )
+                elif group == "__hline__":
+                    ref = parse_refline_tokens(meta_vals, axis="y")
+                    if ref is not None:
+                        ref_lines.append(ref)
+                elif group == "__right_hline__":
+                    ref = parse_refline_tokens(meta_vals, axis="y2")
+                    if ref is not None:
+                        ref_lines.append(ref)
+                elif group == "__vline__":
+                    ref = parse_refline_tokens(meta_vals, axis="x")
+                    if ref is not None:
+                        ref_lines.append(ref)
                 continue
 
             try:
@@ -345,7 +397,7 @@ def read_sensitivity_csv(path: str | Path) -> SensitivityData:
                 )
             lv, rvs = data_map[(g, x)]
             left_data[g].append(lv)
-            right_data[g].append(rvs[0])
+            right_data[g].append(rvs[0] if rvs else 0.0)
             for label, rv in zip(right_cols, rvs):
                 right_series_data[label][g].append(rv)
 
@@ -365,6 +417,8 @@ def read_sensitivity_csv(path: str | Path) -> SensitivityData:
         interp_pts=interp_pts,
         left_plot=left_plot,
         right_plot=right_plot,
+        x_scale=x_scale,
+        ref_lines=ref_lines,
     )
 
 
@@ -393,6 +447,8 @@ class DecompData:
     legend_note: str = ""
     major_group: Dict[str, str] = field(default_factory=dict)
     minor_group: Dict[str, str] = field(default_factory=dict)
+    ref_lines: List[RefLine] = field(default_factory=list)
+    palette: List[str] = field(default_factory=list)
 
 
 def read_decomp_csv(path: "str | Path") -> DecompData:
@@ -435,6 +491,8 @@ def read_decomp_csv(path: "str | Path") -> DecompData:
         legend_note = ""
         major_group: Dict[str, str] = {}
         minor_group: Dict[str, str] = {}
+        ref_lines: List[RefLine] = []
+        palette: List[str] = []
 
         for row in reader:
             grp     = (row.get(group_col) or "").strip()
@@ -442,11 +500,29 @@ def read_decomp_csv(path: "str | Path") -> DecompData:
             seg     = (row.get(seg_col)   or "").strip() if seg_col else ""
             val_raw = (row.get(y_col)     or "").strip()
 
-            if grp == "__caption__":
-                caption = next((v for v in [bar, seg, val_raw] if v), "")
-                continue
-            if grp == "__legend__":
-                legend_note = next((v for v in [bar, seg, val_raw] if v), "")
+            if grp.startswith("__"):
+                meta_vals = [bar, seg, val_raw] + [
+                    s.strip() for s in (row.get(None) or []) if s and s.strip()
+                ]
+                if grp == "__caption__":
+                    caption = next((v for v in [bar, seg, val_raw] if v), "")
+                elif grp == "__legend__":
+                    legend_note = next((v for v in [bar, seg, val_raw] if v), "")
+                elif grp == "__palette__":
+                    for tok in meta_vals:
+                        palette.extend(t for t in tok.replace(",", " ").split() if t)
+                elif grp == "__hline__":
+                    ref = parse_refline_tokens(meta_vals, axis="y")
+                    if ref is not None:
+                        ref_lines.append(ref)
+                elif grp == "__right_hline__":
+                    ref = parse_refline_tokens(meta_vals, axis="y2")
+                    if ref is not None:
+                        ref_lines.append(ref)
+                elif grp == "__vline__":
+                    ref = parse_refline_tokens(meta_vals, axis="x")
+                    if ref is not None:
+                        ref_lines.append(ref)
                 continue
 
             if not grp or not bar:
@@ -482,6 +558,172 @@ def read_decomp_csv(path: "str | Path") -> DecompData:
         legend_note=legend_note,
         major_group=major_group,
         minor_group=minor_group,
+        ref_lines=ref_lines,
+        palette=palette,
+    )
+
+
+# ── CDF / continuous curve data model and reader ──────────────────────────────
+
+@dataclass
+class CdfData:
+    """Structured data for a CDF or continuous distribution line chart.
+
+    Supports two CSV layouts seamlessly:
+      1. **Raw sample CSV** (2 columns: ``series``, ``<X Axis Label>``):
+         each series' numeric observations are sorted automatically to compute
+         its empirical CDF (0–100% by default, or 0–1 fraction).
+      2. **Precomputed XY CSV** (3 columns: ``series``, ``<X Axis Label>``,
+         ``<Y Axis Label>``): plots ``(x, y)`` pairs directly per series.
+    """
+
+    series: List[str] = field(default_factory=list)
+    x_data: Dict[str, List[float]] = field(default_factory=dict)
+    y_data: Dict[str, List[float]] = field(default_factory=dict)
+    x_label: str = "Value"
+    y_label: str = "CDF (%)"
+    caption: str = ""
+    legend_note: str = ""
+    x_min: Optional[float] = None
+    x_max: Optional[float] = None
+    y_min: Optional[float] = None
+    y_max: Optional[float] = None
+    is_empirical: bool = True
+    ref_lines: List[RefLine] = field(default_factory=list)
+    palette: List[str] = field(default_factory=list)
+
+
+def read_cdf_csv(path: str | Path, *, cdf_unit: str = "percent") -> CdfData:
+    """Read a raw-sample or precomputed-XY CSV into :class:`CdfData`."""
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(f"Input CSV not found: {path}")
+
+    with path.open(newline="", encoding="utf-8-sig") as fh:
+        reader = csv.DictReader(fh)
+        fields: List[str] = list(reader.fieldnames or [])
+        if len(fields) < 2:
+            raise ValueError(
+                f"CDF CSV needs at least 2 columns (series, x_value); found {fields}."
+            )
+
+        series_col = fields[0]
+        x_col = fields[1]
+        y_col = fields[2] if len(fields) >= 3 else ""
+        is_empirical = not bool(y_col)
+
+        series_seen: List[str] = []
+        raw_x: Dict[str, List[float]] = {}
+        raw_y: Dict[str, List[float]] = {}
+
+        caption = ""
+        legend_note = ""
+        x_label_override = ""
+        y_label_override = ""
+        x_min: Optional[float] = None
+        x_max: Optional[float] = None
+        y_min: Optional[float] = None
+        y_max: Optional[float] = None
+        ref_lines: List[RefLine] = []
+        palette: List[str] = []
+
+        for i, row in enumerate(reader, start=2):
+            s_name = (row.get(series_col) or "").strip()
+            x_raw = (row.get(x_col) or "").strip()
+            y_raw = (row.get(y_col) or "").strip() if y_col else ""
+
+            if s_name.startswith("__"):
+                meta_vals = [x_raw] + ([y_raw] if y_raw else []) + [
+                    v.strip() for v in (row.get(None) or []) if v and v.strip()
+                ]
+                if s_name == "__caption__":
+                    caption = next((v for v in meta_vals if v), "")
+                elif s_name == "__xlabel__":
+                    x_label_override = next((v for v in meta_vals if v), "")
+                elif s_name == "__ylabel__":
+                    y_label_override = next((v for v in meta_vals if v), "")
+                elif s_name == "__legend__":
+                    legend_note = next((v for v in meta_vals if v), "")
+                elif s_name == "__palette__":
+                    for tok in meta_vals:
+                        palette.extend(t for t in tok.replace(",", " ").split() if t)
+                elif s_name == "__xlim__":
+                    nums = [v for v in meta_vals if v]
+                    if len(nums) >= 2:
+                        x_min, x_max = float(nums[0]), float(nums[1])
+                elif s_name == "__ylim__":
+                    nums = [v for v in meta_vals if v]
+                    if len(nums) >= 2:
+                        y_min, y_max = float(nums[0]), float(nums[1])
+                elif s_name == "__hline__":
+                    ref = parse_refline_tokens(meta_vals, axis="y")
+                    if ref is not None:
+                        ref_lines.append(ref)
+                elif s_name == "__vline__":
+                    ref = parse_refline_tokens(meta_vals, axis="x")
+                    if ref is not None:
+                        ref_lines.append(ref)
+                continue
+
+            if not x_raw:
+                continue
+            try:
+                xv = float(x_raw)
+            except ValueError:
+                raise ValueError(
+                    f"Row {i}: x value '{x_raw}' in column '{x_col}' is not a number."
+                )
+
+            if s_name not in series_seen:
+                series_seen.append(s_name)
+                raw_x[s_name] = []
+                raw_y[s_name] = []
+            raw_x[s_name].append(xv)
+
+            if y_col:
+                try:
+                    yv = float(y_raw)
+                except ValueError:
+                    raise ValueError(
+                        f"Row {i}: y value '{y_raw}' in column '{y_col}' is not a number."
+                    )
+                raw_y[s_name].append(yv)
+
+    if not series_seen:
+        raise ValueError(f"CDF CSV has no data rows: {path}")
+
+    scale = 100.0 if cdf_unit != "fraction" else 1.0
+    x_data: Dict[str, List[float]] = {}
+    y_data: Dict[str, List[float]] = {}
+
+    for s_name in series_seen:
+        if is_empirical:
+            xs = sorted(raw_x[s_name])
+            n = len(xs)
+            ys = [scale * (idx + 1) / n for idx in range(n)]
+            x_data[s_name] = xs
+            y_data[s_name] = ys
+        else:
+            pairs = sorted(zip(raw_x[s_name], raw_y[s_name]), key=lambda p: p[0])
+            x_data[s_name] = [p[0] for p in pairs]
+            y_data[s_name] = [p[1] for p in pairs]
+
+    default_y_label = "CDF (%)" if scale == 100.0 else "CDF"
+    return CdfData(
+        series=series_seen,
+        x_data=x_data,
+        y_data=y_data,
+        x_label=x_label_override or x_col,
+        y_label=y_label_override or y_col or default_y_label,
+        caption=caption,
+        legend_note=legend_note,
+        x_min=x_min,
+        x_max=x_max,
+        y_min=y_min,
+        y_max=y_max,
+        is_empirical=is_empirical,
+        ref_lines=ref_lines,
+        palette=palette,
     )
 
 

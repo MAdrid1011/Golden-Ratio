@@ -60,6 +60,20 @@ _GRID_LW     = 0.5
 
 # Line styles for distinguishing multiple groups (max 3).
 _LINE_STYLES: List[str] = ["-", "--", ":"]
+_SINGLE_AXIS_COLORS: List[str] = ["#1D4ED8", "#0F766E", "#D97706", "#B91C1C"]
+_SINGLE_AXIS_MARKERS: List[str] = ["s", "o", "^", "D"]
+_ASYMPTOTE_COLOR = "#DC2626"
+
+
+def _is_asymptote_group(name: str) -> bool:
+    low = name.strip().lower()
+    return (
+        low.startswith("asymp")
+        or low.startswith("ideal")
+        or low.startswith("bound")
+        or low.startswith("ref")
+        or low.startswith("o(")
+    )
 
 # Narrow vertical rectangle used as the interpolated-point marker.
 # Coordinates are in marker units (scaled by markersize).
@@ -294,15 +308,25 @@ def _draw_panel(
     cfg: PlotConfig,
     n_cols: int = 1,
     col_idx: int = 0,
+    shared_right_values: List[float] | None = None,
+    shared_right_stable: bool | None = None,
 ) -> Axes:
     """Populate one sensitivity subplot."""
     fs = cfg.font_size_pt
     # Tick length scales linearly with panel width (∝ 1/n_cols).
     tick_len = max(1.0, 3.0 / n_cols)
 
-    # ── X positions (categorical, evenly spaced) ──────────────────────────────
+    # ── X positions (categorical evenly spaced, or true linear numeric) ───────
     n_x = len(data.x_values)
-    x_pos = list(range(n_x))
+    if data.x_scale == "linear" and n_x > 1:
+        def _parse_x_num(tok: str) -> float:
+            cleaned = tok.strip().rstrip("×xX%KkGgMm")
+            return float(cleaned)
+        x_pos = [_parse_x_num(tok) for tok in data.x_values]
+    else:
+        x_pos = list(range(n_x))
+
+    single_axis = (data.right_plot == "none")
 
     # ── Right y-axis (twin) ───────────────────────────────────────────────────
     # ax owns left / top / bottom spines; ax2 owns only the right spine.
@@ -315,20 +339,23 @@ def _draw_panel(
     ax2.spines["right"].set_linewidth(cfg.spine_linewidth_pt)
     ax2.spines["right"].set_color("black")   # spine is black
     ax2.spines["right"].set_clip_on(False)
-    ax2.tick_params(
-        axis="y",
-        which="both",
-        direction="out",
-        width=cfg.spine_linewidth_pt,
-        length=tick_len,
-        pad=1.0,                    # tight gap between tick mark and label
-        right=True,
-        left=False,
-        colors="black",             # tick marks: black
-        labelcolor=_RIGHT_COLOR,    # tick label numbers: blue
-        labelsize=fs,
-    )
-    ax2.tick_params(axis="x", which="both", bottom=False, labelbottom=False)
+    if single_axis:
+        ax2.set_visible(False)
+    else:
+        ax2.tick_params(
+            axis="y",
+            which="both",
+            direction="out",
+            width=cfg.spine_linewidth_pt,
+            length=tick_len,
+            pad=1.0,                    # tight gap between tick mark and label
+            right=True,
+            left=False,
+            colors="black",             # tick marks: black
+            labelcolor=_RIGHT_COLOR,    # tick label numbers: blue
+            labelsize=fs,
+        )
+        ax2.tick_params(axis="x", which="both", bottom=False, labelbottom=False)
 
     # ── Left / top / bottom spines (all black, all visible) ───────────────────
     lw = cfg.spine_linewidth_pt
@@ -341,7 +368,13 @@ def _draw_panel(
     ax.spines["bottom"].set_color("black")
     ax.spines["bottom"].set_linewidth(lw)
     ax.spines["bottom"].set_clip_on(False)
-    ax.spines["right"].set_visible(False)   # ax2 draws the right spine
+    if single_axis:
+        ax.spines["right"].set_visible(True)
+        ax.spines["right"].set_color("black")
+        ax.spines["right"].set_linewidth(lw)
+        ax.spines["right"].set_clip_on(False)
+    else:
+        ax.spines["right"].set_visible(False)   # ax2 draws the right spine
     ax.tick_params(
         axis="y",
         which="both",
@@ -352,7 +385,7 @@ def _draw_panel(
         left=True,
         right=False,
         colors="black",             # tick marks: black
-        labelcolor=_LEFT_COLOR,     # tick label numbers: red
+        labelcolor="black" if single_axis else _LEFT_COLOR,
         labelsize=fs,
     )
     ax.tick_params(
@@ -368,10 +401,12 @@ def _draw_panel(
     )
 
     # ── Y scales (aligned) ────────────────────────────────────────────────────
+    r_vals = shared_right_values if shared_right_values is not None else data.all_right_values
+    r_stab = shared_right_stable if shared_right_stable is not None else (data.right_mode == "stable")
     l_min, l_max, l_ticks, r_min, r_max, r_ticks = _aligned_scales(
-        data.all_left_values, data.all_right_values, 6,
+        data.all_left_values, r_vals, 6,
         left_stable=(data.left_mode == "stable"),
-        right_stable=(data.right_mode == "stable"),
+        right_stable=r_stab,
     )
 
     ax.set_ylim(l_min, l_max)
@@ -404,26 +439,33 @@ def _draw_panel(
     # layout: the left title appears only on the first column and the right
     # title/tick labels only on the last column.  Repeating both axes on every
     # panel wastes the narrow IEEE-column width and crowds the x tick labels.
-    if col_idx == 0:
-        ax.set_ylabel(data.left_label, color=_LEFT_COLOR, fontsize=fs, labelpad=1)
-    else:
-        ax.set_ylabel("")
-    if col_idx == n_cols - 1:
-        ax2.set_ylabel(data.right_label, color=_RIGHT_COLOR, fontsize=fs, labelpad=1)
-    else:
+    lbl_fs = cfg.label_font_size_pt if cfg.label_font_size_pt is not None else fs
+    cap_fs = cfg.caption_font_size_pt if cfg.caption_font_size_pt is not None else (fs + 1)
+    if single_axis:
+        ax.set_ylabel(data.left_label, color="black", fontsize=lbl_fs, labelpad=1)
         ax2.set_ylabel("")
-        # Two-column sensitivity grids can have materially different right-axis
-        # ranges in adjacent panels.  Keep their numeric ticks visible so every
-        # absolute curve remains readable; denser three-column layouts retain
-        # the compact SCARF convention of a right scale only at the row edge.
-        if n_cols >= 3:
-            ax2.tick_params(axis="y", labelright=False)
+    else:
+        if col_idx == 0:
+            ax.set_ylabel(data.left_label, color=_LEFT_COLOR, fontsize=lbl_fs, labelpad=1)
+        else:
+            ax.set_ylabel("")
+        if col_idx == n_cols - 1:
+            ax2.set_ylabel(data.right_label, color=_RIGHT_COLOR, fontsize=lbl_fs, labelpad=1)
+        else:
+            ax2.set_ylabel("")
+            if n_cols >= 3:
+                ax2.tick_params(axis="y", labelright=False)
 
     # ── X-axis ticks and limits ───────────────────────────────────────────────
     ax.set_xticks(x_pos)
     ax.set_xticklabels(data.x_values, fontsize=fs)
-    margin = 0.5 if n_x > 1 else 1.0
-    ax.set_xlim(-margin, n_x - 1 + margin)
+    if data.x_scale == "linear" and n_x > 1:
+        span_x = max(x_pos) - min(x_pos)
+        margin = span_x * 0.10 if span_x > 0 else 1.0
+        ax.set_xlim(min(x_pos) - margin, max(x_pos) + margin)
+    else:
+        margin = 0.5 if n_x > 1 else 1.0
+        ax.set_xlim(-margin, n_x - 1 + margin)
 
     # ── Plot lines / optional left-axis bars ──────────────────────────────────
     line_lw = 1.0
@@ -461,12 +503,45 @@ def _draw_panel(
                 zorder=2,
             )
 
+    color_idx = 0
     for g_idx, group in enumerate(data.groups):
         ls = _LINE_STYLES[g_idx % len(_LINE_STYLES)]
         ly = data.left_data[group]
         ry = data.right_data[group]
         draw_left = data.left_plot not in {"bar_first", "bar_grouped"}
-        draw_right = data.right_plot != "first" or g_idx == 0
+        draw_right = (not single_axis) and (data.right_plot != "first" or g_idx == 0)
+        if single_axis and draw_left:
+            if _is_asymptote_group(group):
+                xs_plot, ys_plot = x_pos, ly
+                if data.x_scale == "linear" and len(x_pos) >= 3 and min(x_pos) > 0:
+                    xd = np.linspace(min(x_pos), max(x_pos), 60)
+                    # Exact inverse-law a/x + c check
+                    inv_a = (ly[0] - ly[-1]) / (1.0 / x_pos[0] - 1.0 / x_pos[-1])
+                    inv_c = ly[0] - inv_a / x_pos[0]
+                    inv_err = max(abs((inv_a / xi + inv_c) - yi) for xi, yi in zip(x_pos, ly))
+                    # Exact log-law a*log2(x) + c check
+                    log_a = (ly[-1] - ly[0]) / (math.log2(x_pos[-1]) - math.log2(x_pos[0]))
+                    log_c = ly[0] - log_a * math.log2(x_pos[0])
+                    log_err = max(abs((log_a * math.log2(xi) + log_c) - yi) for xi, yi in zip(x_pos, ly))
+                    span_y = max(abs(max(ly) - min(ly)), 1e-6)
+                    if inv_err < 0.01 * span_y and inv_a > 0:
+                        xs_plot, ys_plot = xd.tolist(), (inv_a / xd + inv_c).tolist()
+                    elif log_err < 0.01 * span_y and log_a > 0:
+                        xs_plot, ys_plot = xd.tolist(), (log_a * np.log2(xd) + log_c).tolist()
+                ax.plot(
+                    xs_plot, ys_plot, color=_ASYMPTOTE_COLOR, linestyle="--",
+                    linewidth=line_lw, marker="none", zorder=4,
+                )
+            else:
+                c = _SINGLE_AXIS_COLORS[color_idx % len(_SINGLE_AXIS_COLORS)]
+                mk = _SINGLE_AXIS_MARKERS[color_idx % len(_SINGLE_AXIS_MARKERS)]
+                color_idx += 1
+                ax.plot(
+                    x_pos, ly, color=c, linestyle="-",
+                    linewidth=line_lw, marker=mk, markersize=ms,
+                    markerfacecolor=c, markeredgewidth=0, zorder=3,
+                )
+            continue
 
         if n_between > 0:
             seed_l = hash(tuple(round(v, 6) for v in ly)) & 0x7FFFFFFF
@@ -548,15 +623,15 @@ def _draw_panel(
     if data.x_label and data.caption:
         ax.set_xlabel(
             f"{data.x_label}\n{data.caption}",
-            fontsize=fs,
+            fontsize=lbl_fs,
             labelpad=1,
             color="black",
             linespacing=1.05,
         )
     elif data.x_label:
-        ax.set_xlabel(data.x_label, fontsize=fs, labelpad=1, color="black")
+        ax.set_xlabel(data.x_label, fontsize=lbl_fs, labelpad=1, color="black")
     elif data.caption:
-        ax.set_xlabel(data.caption, fontsize=fs + 1, labelpad=1, color="black")
+        ax.set_xlabel(data.caption, fontsize=cap_fs, labelpad=1, color="black")
 
     return ax2
 
@@ -713,12 +788,30 @@ class SensitivityRenderer(BaseRenderer):
         for idx, (ax, data) in enumerate(zip(axs, datasets)):
             self._configure_spines(ax)   # sets linewidth + clip_on baseline
             self._configure_ticks(ax)    # sets tick direction/size baseline
-            twins.append(_draw_panel(fig, ax, data, cfg, n_cols=n_cols, col_idx=idx % n_cols))
+            row_idx = idx // n_cols
+            col_idx = idx % n_cols
+            shared_r_vals = None
+            shared_r_stab = None
+            if n_cols >= 3:
+                row_slice = datasets[row_idx * n_cols : (row_idx + 1) * n_cols]
+                if len({d.right_label for d in row_slice}) == 1:
+                    shared_r_vals = [v for d in row_slice for v in d.all_right_values]
+                    shared_r_stab = all(d.right_mode == "stable" for d in row_slice)
+            ax2 = _draw_panel(
+                fig, ax, data, cfg,
+                n_cols=n_cols,
+                col_idx=col_idx,
+                shared_right_values=shared_r_vals,
+                shared_right_stable=shared_r_stab,
+            )
+            self._draw_ref_lines(ax, data.ref_lines, ax2=ax2, font_size=cfg.font_size_pt)
+            twins.append(ax2)
 
         # Match the ablation renderer: use a small physical target gap for the
         # initial layout, then measure and pack the rows precisely below.
-        gap_pt = 0.5
-        w_pad = 1.0 if n_cols == 2 else 0.2
+        all_single = all(d.right_plot == "none" for d in datasets)
+        gap_pt = 3.0 if all_single else 0.5
+        w_pad = 0.55 if all_single else (1.0 if n_cols == 2 else 0.2)
         _layout_square_panels(
             fig, axs, cfg, w_pad=w_pad, h_pad=gap_pt / cfg.font_size_pt,
         )
@@ -728,18 +821,37 @@ class SensitivityRenderer(BaseRenderer):
         # legend for a 2x3 grid, leaving 1xN figures without a line-style key.
         if n_rows == 1 and n_cols > 1 and len(datasets[0].groups) > 1:
             first = datasets[0]
-            row_handles = [
-                Line2D(
-                    [0],
-                    [0],
-                    color=_LEGEND_COLOR,
-                    linestyle=_LINE_STYLES[i % len(_LINE_STYLES)],
-                    marker="none",
-                    linewidth=1.0,
-                    label=g or "Series",
-                )
-                for i, g in enumerate(first.groups)
-            ]
+            if all_single:
+                row_handles = []
+                c_i = 0
+                for g in first.groups:
+                    if _is_asymptote_group(g):
+                        row_handles.append(
+                            Line2D([0], [0], color=_ASYMPTOTE_COLOR, linestyle="--",
+                                   marker="none", linewidth=1.0, label=g)
+                        )
+                    else:
+                        c = _SINGLE_AXIS_COLORS[c_i % len(_SINGLE_AXIS_COLORS)]
+                        mk = _SINGLE_AXIS_MARKERS[c_i % len(_SINGLE_AXIS_MARKERS)]
+                        c_i += 1
+                        row_handles.append(
+                            Line2D([0], [0], color=c, linestyle="-", marker=mk,
+                                   markersize=3.2, markerfacecolor=c, markeredgewidth=0,
+                                   linewidth=1.0, label=g)
+                        )
+            else:
+                row_handles = [
+                    Line2D(
+                        [0],
+                        [0],
+                        color=_LEGEND_COLOR,
+                        linestyle=_LINE_STYLES[i % len(_LINE_STYLES)],
+                        marker="none",
+                        linewidth=1.0,
+                        label=g or "Series",
+                    )
+                    for i, g in enumerate(first.groups)
+                ]
             row_leg = fig.legend(
                 handles=row_handles,
                 loc="lower center",

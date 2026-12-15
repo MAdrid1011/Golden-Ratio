@@ -43,9 +43,11 @@ def greedy_rows(
     List of ``(handles_subset, labels_subset)`` ordered **top-to-bottom**
     (row 0 = topmost row in the figure).
     """
-    col_gap = 1.618 * font_size
+    # Match make_legend_kw (columnspacing=0.5, handlelength=1.0, handletextpad=0.4)
+    # with a modest safety margin so legends pack tightly without overflowing.
+    col_gap = 0.85 * font_size
     item_widths = [
-        (0.7 + 0.618) * font_size + len(lbl) * font_size * LEGEND_CHAR_WIDTH_FACTOR
+        (1.0 + 0.4) * font_size + len(lbl) * font_size * LEGEND_CHAR_WIDTH_FACTOR
         for lbl in labels
     ]
 
@@ -68,7 +70,48 @@ def greedy_rows(
     if cur_l:
         rows.append((cur_h, cur_l))
 
+    if len(rows) > 1:
+        def _row_w(row: Tuple[list, List[str]]) -> float:
+            lbls = row[1]
+            return sum(
+                (1.0 + 0.4) * font_size + len(lb) * font_size * LEGEND_CHAR_WIDTH_FACTOR
+                for lb in lbls
+            ) + col_gap * max(0, len(lbls) - 1)
+        rows.sort(key=_row_w)
+
     return rows
+
+
+def pack_measured_rows(
+    ax: Axes,
+    labels: List[str],
+    handles: list,
+    available_pt: float,
+    font_size: float,
+    *,
+    legend_kw: dict | None = None,
+) -> List[Tuple[list, List[str]]]:
+    """Pack legend entries into rows, preferring one row when true measured width fits."""
+    if len(labels) <= 1:
+        return [(list(handles), list(labels))]
+
+    fig = ax.figure
+    kw = dict(legend_kw) if legend_kw is not None else make_legend_kw(font_size)
+    probe = ax.legend(
+        handles,
+        labels,
+        loc="lower right",
+        bbox_to_anchor=(1.0, 1.005),
+        ncol=len(labels),
+        **kw,
+    )
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    measured_pt = probe.get_window_extent(renderer).width * 72.0 / fig.dpi
+    probe.remove()
+    if measured_pt <= available_pt:
+        return [(list(handles), list(labels))]
+    return greedy_rows(labels, handles, available_pt, font_size)
 
 
 def make_legend_kw(font_size: float) -> dict:

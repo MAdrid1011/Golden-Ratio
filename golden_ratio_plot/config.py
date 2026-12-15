@@ -50,6 +50,9 @@ class PlotConfig:
     # Axis label font size (y-axis title, x-axis group names).
     # None → font_size_pt + 2 (a visible but modest step up).
     label_font_size_pt: Optional[float] = None
+    # Optional override for subfigure/panel caption font size.
+    # None → axis label font size + 1 (legacy default).
+    caption_font_size_pt: Optional[float] = None
 
     @property
     def label_font_size(self) -> float:
@@ -66,6 +69,26 @@ class PlotConfig:
     right_y_max: Optional[float] = None   # explicit upper bound for an overlaid right axis
     y_tick_suffix: str = ""
     right_y_tick_suffix: str = ""
+    right_hline: Optional[float] = None   # optional horizontal reference line on right y-axis
+    right_hline_label: str = ""           # optional label for right_hline
+    share_y_axis: bool = False            # plot overlaid lines on the shared left y-axis (no twin right axis)
+
+    # ── Unified reference lines & continuous x-axis (shared across modes) ────
+    hline: Optional[float] = None         # horizontal reference line on left y-axis
+    hline_label: str = ""                 # label for hline
+    hline_pos: str = ""                   # optional placement hint ("left"|"right"|"above"|"below")
+    vline: Optional[float] = None         # vertical reference line on x-axis
+    vline_label: str = ""                 # label for vline
+    vline_pos: str = ""                   # optional placement hint ("left"|"right"|"top"|"mid"|"bottom")
+    ref_color: str = "#C62828"            # default crimson color for reference lines
+    ref_linestyle: str = "--"             # default dashed linestyle for reference lines
+    x_min: Optional[float] = None         # explicit x lower bound (continuous x modes, e.g. cdf)
+    x_max: Optional[float] = None         # explicit x upper bound (continuous x modes, e.g. cdf)
+    x_ticks: int = 5                      # target number of x-axis ticks (continuous x modes)
+    x_tick_suffix: str = ""               # suffix appended to x-axis tick labels
+    xlabel_inside: bool = False           # place continuous x-axis title inside bottom-right of plot
+    legend_loc: str = "above"             # "above" | "inside_lower_right" | "inside_upper_right"
+    cdf_unit: str = "percent"             # "percent" (0..100) | "fraction" (0..1)
 
     # ── Bar display ──────────────────────────────────────────────────────────
     show_values: bool = False             # print numeric value above each bar

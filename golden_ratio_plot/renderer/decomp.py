@@ -21,18 +21,23 @@ from __future__ import annotations
 
 import colorsys
 import math
-from typing import Dict, List, Tuple  # Tuple kept for _segment_colors return type
+from typing import Dict, List, Optional, Tuple  # Tuple kept for _segment_colors return type
 
 import matplotlib.patches as mpatches
 import matplotlib.pyplot as plt
 import matplotlib.ticker as mticker
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
+from matplotlib.lines import Line2D
 from matplotlib.transforms import offset_copy
 
 from golden_ratio_plot.config import PHI, PlotConfig
-from golden_ratio_plot.reader import DecompData
-from golden_ratio_plot.renderer.ablation import _group_labels
+from golden_ratio_plot.reader import AblationData, DecompData, read_csv
+from golden_ratio_plot.renderer.ablation import (
+    _MULTI_LINE_STYLES,
+    _group_labels,
+    _split_label_key,
+)
 from golden_ratio_plot.renderer.base import BaseRenderer
 from golden_ratio_plot.utils.colors import ablation_palette
 from golden_ratio_plot.utils.colors import palette_from_config
@@ -44,7 +49,21 @@ from golden_ratio_plot.utils.legend import (
     make_legend_kw as _make_legend_kw,
     stack_legend_rows as _stack_legend_rows,
 )
-from golden_ratio_plot.utils.ticks import nice_range, nice_ticks
+from golden_ratio_plot.utils.ticks import (
+    apply_tick_formatter as _apply_tick_formatter,
+    nice_range,
+    nice_ticks,
+)
+from golden_ratio_plot.utils.xaxis import (
+    PARENT_BOUNDARY_PAD_PT as _PARENT_BOUNDARY_PAD_PT,
+    draw_panel_caption as _draw_panel_caption,
+    draw_parent_xlabels as _draw_parent_xlabels,
+    draw_two_level_xaxis_boundaries as _draw_two_level_xaxis_boundaries,
+    parent_separator_xs as _parent_separator_xs,
+    points_to_axes_y as _points_to_axes_y,
+    points_to_pixels as _points_to_pixels,
+    two_level_xaxis_label_layout as _two_level_xaxis_label_layout,
+)
 
 # ── Color constants ────────────────────────────────────────────────────────────
 
@@ -64,7 +83,6 @@ _BAR_L_SOLID: float = 0.52  # lightness of an unsegmented (solid) bar
 _SEP_LW:    float = 1.0
 _SEP_COLOR: str   = "black"
 _PARENT_LABEL_GAP_PT: float = 2.0
-_PARENT_BOUNDARY_PAD_PT: float = 1.0
 
 
 def _bar_hues(n_bars: int) -> List[float]:
@@ -121,8 +139,11 @@ def _colors_for_segments(
     custom_colors: List[Tuple[float, float, float]],
     use_custom_palette: bool,
 ) -> List[Tuple[float, float, float]]:
-    if use_custom_palette and bar_idx < len(custom_colors):
-        return _segment_colors_from_base(custom_colors[bar_idx], n_seg)
+    if use_custom_palette:
+        if n_bars == 1 and len(custom_colors) >= n_seg:
+            return list(custom_colors[:n_seg])
+        if bar_idx < len(custom_colors):
+            return _segment_colors_from_base(custom_colors[bar_idx], n_seg)
     return _segment_colors(bar_idx, n_bars, n_seg)
 
 
@@ -334,7 +355,7 @@ def _has_shared_stacked_segments(data: DecompData) -> bool:
 
 
 def _all_bars_stacked(data: DecompData) -> bool:
-    return all(
+    return len(data.bars) > 1 and all(
         segs and not (len(segs) == 1 and segs[0] == "")
         for segs in (data.segments.get(bar, [""]) for bar in data.bars)
     )
@@ -346,6 +367,25 @@ def _all_bars_stacked(data: DecompData) -> bool:
 
 class DecompRenderer(BaseRenderer):
     """Grouped stacked bar chart for comparison + decomposition."""
+
+    def draw_panel(self, fig: Figure, ax: Axes, data: DecompData, **kwargs) -> Dict:
+        self._draw(
+            fig,
+            ax,
+            data,
+            finalize=False,
+            line_data_overrides=kwargs.get("line_data_overrides"),
+        )
+        legs = list(getattr(ax, "_golden_ratio_legend_rows", []))
+        return {
+            "all_legs": legs,
+            "n_color_rows": len(legs),
+            "xlbl_fontsize": getattr(ax, "_golden_ratio_xlbl_fs", self.config.font_size_pt),
+        }
+
+    def finalize_panel(self, fig: Figure, ax: Axes, state: Dict, renderer) -> None:
+        legs = state.get("all_legs", [])
+        _finalize_legend_rows(ax, legs, state.get("n_color_rows", len(legs)), renderer)
 
     def render_panels(self, datasets: List[DecompData]) -> None:
         """Render vertically stacked decomp panels."""
@@ -414,7 +454,28 @@ class DecompRenderer(BaseRenderer):
         self._save(fig)
         plt.close(fig)
 
-    def _draw(self, fig: Figure, ax: Axes, data: DecompData, finalize: bool = True) -> None:
+    def render_with_lines(
+        self,
+        data: DecompData,
+        line_datasets: List[AblationData],
+    ) -> None:
+        """Render one decomp bar panel with one or more right-axis line overlays."""
+        self._apply_rcparams()
+        fig, ax = self._make_figure()
+        self._configure_spines(ax)
+        self._configure_ticks(ax)
+        self._draw(fig, ax, data, finalize=True, line_data_overrides=line_datasets)
+        self._save(fig)
+        plt.close(fig)
+
+    def _draw(
+        self,
+        fig: Figure,
+        ax: Axes,
+        data: DecompData,
+        finalize: bool = True,
+        line_data_overrides: Optional[List[AblationData]] = None,
+    ) -> None:
         cfg = self.config
         fs  = cfg.font_size_pt
         lfs = cfg.label_font_size
@@ -435,6 +496,18 @@ class DecompRenderer(BaseRenderer):
         _, group_display, _, xlbl_fs = _group_labels(
             x_groups, cell_width_pt, lfs
         )
+        if cfg.two_level_xaxis and data.major_group:
+            parent_unique = list(
+                dict.fromkeys(data.major_group.get(g, g) for g in data.groups)
+            )
+            if parent_unique:
+                parent_cell_pt = (
+                    cfg.width_pt * _AXES_WIDTH_FRACTION / panel_cols / len(parent_unique)
+                )
+                _, _, _, parent_fs = _group_labels(
+                    parent_unique, parent_cell_pt, lfs
+                )
+                xlbl_fs = min(xlbl_fs, parent_fs)
 
         # ── Layout (golden-ratio spacing) ──────────────────────────────────
         bar_w = 1.0
@@ -457,7 +530,16 @@ class DecompRenderer(BaseRenderer):
                         )
                     x += bar_w + pair_gap
                 elif g_idx < n_groups - 1:
-                    x += bar_w + inter
+                    if (
+                        cfg.two_level_xaxis
+                        and data.major_group
+                        and n_bars == 1
+                        and data.major_group.get(g, g)
+                        == data.major_group.get(data.groups[g_idx + 1], data.groups[g_idx + 1])
+                    ):
+                        x += bar_w + intra
+                    else:
+                        x += bar_w + inter
         total_w = x + bar_w / 2.0 + inter / 2.0
         ax.set_xlim(0.0, total_w)
         axes_width_pt = (
@@ -483,6 +565,31 @@ class DecompRenderer(BaseRenderer):
             max(6.0, physical_bar_width_pt * 0.28),
         )
 
+        # ── Optional right-axis line datasets (mirrors ablation mode) ───────
+        line_datasets: List[AblationData] = []
+        if line_data_overrides is not None:
+            line_datasets = list(line_data_overrides)
+        elif cfg.input_line:
+            line_datasets = [read_csv(cfg.input_line)]
+
+        line_y_label = ""
+        line_specs: List[Tuple[object, str, str, str]] = []
+        line_data_max = 0.0
+        for idx, line_data in enumerate(line_datasets):
+            axis_label, legend_key = _split_label_key(line_data.value_label)
+            if idx == 0:
+                line_y_label = axis_label
+            elif axis_label != line_y_label:
+                raise ValueError("right-axis line datasets must use the same axis label")
+            line_data_max = max(line_data_max, max(line_data.all_values()))
+            if len(line_datasets) == 1:
+                line_hue = (cfg.palette_hue + 180.0) % 360.0
+                color = colorsys.hls_to_rgb(line_hue / 360.0, 0.50, 0.80)
+                line_specs.append((color, "--", "o", legend_key))
+            else:
+                color, linestyle, marker = _MULTI_LINE_STYLES[idx % len(_MULTI_LINE_STYLES)]
+                line_specs.append((color, linestyle, marker, legend_key))
+
         # ── Draw stacked bars ───────────────────────────────────────────────
         y_max_data = 0.0
         requested_right_bars = {
@@ -491,10 +598,19 @@ class DecompRenderer(BaseRenderer):
             if name.strip()
         }
         right_bars = [bar for bar in data.bars if bar in requested_right_bars]
-        ax2 = ax.twinx() if right_bars else None
+        if right_bars and line_datasets:
+            raise ValueError("cannot combine --decomp_right_bar with --input_line/--input_lines")
+        ax2 = ax.twinx() if (right_bars or line_datasets) else None
         right_y_max_data = 0.0
-        custom_colors = palette_from_config(n_bars, cfg.custom_palette, cfg.palette_hue)
-        use_custom_palette = bool(cfg.custom_palette)
+        palette_spec = cfg.custom_palette or getattr(data, "palette", [])
+        use_custom_palette = bool(palette_spec)
+        n_palette = (
+            max(n_bars, max((len(s) for s in data.segments.values()), default=1))
+            if n_bars == 1
+            else n_bars
+        )
+        custom_colors = palette_from_config(n_palette, palette_spec, cfg.palette_hue)
+        setattr(ax, "_golden_ratio_xlbl_fs", xlbl_fs)
         for b_idx, bar in enumerate(data.bars):
             segs   = data.segments.get(bar, [""])
             colors = (
@@ -605,14 +721,7 @@ class DecompRenderer(BaseRenderer):
         ax.set_yticks(ticks)
 
         # ── Horizontal gridlines (same style as ablation) ────────────────────
-        ax.set_axisbelow(True)
-        ax.yaxis.grid(
-            True,
-            linestyle="--",
-            linewidth=0.5,
-            color="#CCCCCC",
-            zorder=0,
-        )
+        self._configure_grid(ax, x=False, y=True)
 
         ax.yaxis.set_major_formatter(
             mticker.FuncFormatter(
@@ -622,9 +731,51 @@ class DecompRenderer(BaseRenderer):
             )
         )
         ax.tick_params(axis="y", which="major", pad=1.5)
-        ax.set_ylabel(data.y_label, fontsize=fs, labelpad=2)
+        ylabel_fs = cfg.label_font_size_pt if cfg.label_font_size_pt is not None else max(xlbl_fs, fs)
+        ax.set_ylabel(data.y_label, fontsize=ylabel_fs, labelpad=2)
 
-        if ax2 is not None:
+        # ── X-axis group centers (needed for both ticks and line overlays) ──
+        group_centers = [
+            sum(centers[(g, b)] for b in data.bars) / n_bars
+            for g in data.groups
+        ]
+
+        if ax2 is not None and line_datasets:
+            for line_data, (line_color, linestyle, marker, _) in zip(line_datasets, line_specs):
+                line_label = line_data.labels[0]
+                ys = [line_data.data.get((g, line_label)) for g in data.groups]
+                if all(y is not None for y in ys):
+                    ax2.plot(
+                        group_centers, ys,
+                        color=line_color, linestyle=linestyle,
+                        linewidth=0.8, marker=marker, markersize=2.8,
+                        markerfacecolor="white", markeredgecolor=line_color,
+                        markeredgewidth=0.65, zorder=5,
+                    )
+            if cfg.right_y_min is not None or cfg.right_y_max is not None:
+                right_min = cfg.right_y_min if cfg.right_y_min is not None else 0.0
+                right_max = cfg.right_y_max if cfg.right_y_max is not None else line_data_max
+                n_right_ticks = max(2, len(ticks))
+                right_step = (right_max - right_min) / (n_right_ticks - 1)
+                right_ticks = [right_min + i * right_step for i in range(n_right_ticks)]
+                ax2.set_ylim(right_min, right_max)
+                ax2.set_yticks(right_ticks)
+            else:
+                _, r_max_prov, r_ticks_prov = nice_range(
+                    0.0, line_data_max, n=cfg.y_ticks, top_padding_intervals=0.618
+                )
+                ax2.set_ylim(0.0, r_max_prov)
+                ax2.set_yticks(r_ticks_prov)
+            ax2.yaxis.set_major_formatter(
+                mticker.FuncFormatter(
+                    lambda v, _: (
+                        f"{v:.0f}" if v == int(v) else f"{v:.1f}"
+                    ) + cfg.right_y_tick_suffix
+                )
+            )
+            ax2.set_ylabel(line_y_label, fontsize=ylabel_fs, labelpad=2)
+            self._configure_twin_axis(ax2, pad=1.5)
+        elif ax2 is not None:
             right_min = (
                 cfg.right_y_min if cfg.right_y_min is not None else 0.0
             )
@@ -648,30 +799,15 @@ class DecompRenderer(BaseRenderer):
             )
             ax2.set_ylabel(
                 cfg.decomp_right_y_label or " / ".join(right_bars),
-                fontsize=fs,
+                fontsize=ylabel_fs,
                 labelpad=2,
             )
-            ax2.tick_params(
-                axis="y",
-                which="major",
-                direction="out",
-                width=cfg.spine_linewidth_pt,
-                length=3.0,
-                pad=1.5,
-                right=True,
-                left=False,
-            )
-            ax2.tick_params(axis="y", which="minor", length=0)
-            for spine_name in ("top", "bottom", "left"):
-                ax2.spines[spine_name].set_visible(False)
-            ax2.spines["right"].set_linewidth(cfg.spine_linewidth_pt)
-            ax2.spines["right"].set_clip_on(False)
+            self._configure_twin_axis(ax2, pad=1.5)
+
+        # ── Unified reference lines (left hline, right hline, vline) ──────────
+        self._draw_ref_lines(ax, data.ref_lines, ax2=ax2, font_size=fs)
 
         # ── X-axis labels ────────────────────────────────────────────────────
-        group_centers = [
-            sum(centers[(g, b)] for b in data.bars) / n_bars
-            for g in data.groups
-        ]
         ax.set_xticks(group_centers)
         ax.set_xticklabels(group_display, fontsize=xlbl_fs)
         for lbl in ax.get_xticklabels():
@@ -723,11 +859,12 @@ class DecompRenderer(BaseRenderer):
             )
 
         # ── Legend (ablation-style: above axes, right-aligned) ─────────────
+        leg_fs = min(xlbl_fs, fs)
         legend_width_pt = cfg.width_pt if panel_cols == 1 else (
             cfg.width_pt * _AXES_WIDTH_FRACTION / panel_cols
         )
         rows = _decomp_legend_rows(
-            data, custom_colors, use_custom_palette, legend_width_pt, xlbl_fs,
+            data, custom_colors, use_custom_palette, legend_width_pt, leg_fs,
             compact=cfg.compact_decomp_legend,
             compact_rows=cfg.compact_decomp_legend_rows,
             segment_legend_first=cfg.decomp_segment_legend_first,
@@ -737,37 +874,39 @@ class DecompRenderer(BaseRenderer):
             inline_legend_note=cfg.inline_legend_note,
             bar_only=cfg.decomp_bar_only_legend,
         )
-        all_legs = _stack_legend_rows(ax, rows, xlbl_fs)
+        if line_specs:
+            line_handles = [
+                Line2D(
+                    [0], [0], color=lc, linestyle=ls, linewidth=0.9,
+                    marker=mk, markersize=3.0, markerfacecolor="white",
+                    markeredgecolor=lc, markeredgewidth=0.65,
+                )
+                for lc, ls, mk, _ in line_specs
+            ]
+            line_labels = [lk for _, _, _, lk in line_specs]
+            if cfg.compact_decomp_legend and cfg.compact_decomp_legend_rows == 2 and len(rows) >= 2:
+                # Keep the Stage row intact on its own row; attach right-axis lines to the Method row.
+                method_idx = 1 if cfg.decomp_segment_legend_first else 0
+                m_h, m_l = rows[method_idx]
+                rows[method_idx] = (list(m_h) + line_handles, list(m_l) + line_labels)
+            else:
+                flat_handles = [h for r_h, _ in rows for h in r_h] + line_handles
+                flat_labels = [l for _, r_l in rows for l in r_l] + line_labels
+                rows = _greedy_rows_util(flat_labels, flat_handles, legend_width_pt, leg_fs)
+        all_legs = _stack_legend_rows(ax, rows, leg_fs)
         setattr(ax, "_golden_ratio_legend_rows", all_legs)
 
         # ── Caption ─────────────────────────────────────────────────────────
-        if data.caption:
-            if cfg.two_level_xaxis and data.major_group:
-                caption_transform = offset_copy(
-                    ax.transAxes,
-                    fig=fig,
-                    x=0.0,
-                    y=-(xlbl_fs + cfg.panel_caption_pad_pt),
-                    units="points",
-                )
-                ax.text(
-                    0.5,
-                    parent_label_y,
-                    data.caption,
-                    transform=caption_transform,
-                    ha="center",
-                    va="top",
-                    fontsize=xlbl_fs + 1,
-                    color="black",
-                    clip_on=False,
-                )
-            else:
-                ax.set_xlabel(
-                    data.caption,
-                    fontsize=xlbl_fs + 1,
-                    labelpad=2,
-                    color="black",
-                )
+        _draw_panel_caption(
+            fig,
+            ax,
+            data.caption,
+            xlbl_fontsize=xlbl_fs,
+            caption_font_size_pt=cfg.caption_font_size_pt,
+            two_level_parent_y=parent_label_y if (cfg.two_level_xaxis and data.major_group) else None,
+            panel_caption_pad_pt=cfg.panel_caption_pad_pt,
+            xlabel_pad=2.0,
+        )
 
         # ── Finalise layout and legend row positions ─────────────────────────
         if finalize:
@@ -889,132 +1028,4 @@ def _draw_cumulative_boundaries(
                 "edgecolor": "none",
                 "alpha": 1.0,
             },
-        )
-
-
-def _draw_parent_xlabels(
-    ax: Axes,
-    groups: List[str],
-    group_centers: List[float],
-    parent_map: Dict[str, str],
-    *,
-    fontsize: float,
-    y: float,
-) -> None:
-    if not groups:
-        return
-    start = 0
-    current = parent_map.get(groups[0], groups[0])
-    trans = ax.get_xaxis_transform()
-    for i in range(1, len(groups) + 1):
-        parent = parent_map.get(groups[i], groups[i]) if i < len(groups) else None
-        if parent != current:
-            cx = (group_centers[start] + group_centers[i - 1]) / 2.0
-            ax.text(
-                cx, y, current,
-                transform=trans,
-                ha="center",
-                va="top",
-                fontsize=fontsize,
-                fontweight="normal",
-                clip_on=False,
-            )
-            if i < len(groups):
-                start = i
-                current = parent_map.get(groups[i], groups[i])
-
-
-def _two_level_xaxis_label_layout(
-    fig: Figure,
-    ax: Axes,
-    fontsize: float,
-    *,
-    gap_pt: float = _PARENT_LABEL_GAP_PT,
-) -> Tuple[float, float]:
-    """Return parent-label and boundary positions from rendered tick labels."""
-    fig.canvas.draw()
-    renderer = fig.canvas.get_renderer()
-    axes_bbox = ax.get_window_extent(renderer)
-    tick_labels = [
-        lbl for lbl in ax.get_xticklabels()
-        if lbl.get_text().strip()
-    ]
-
-    if axes_bbox.height <= 0 or not tick_labels:
-        line_h_axes = _points_to_axes_y(fig, ax, fontsize * 1.25)
-        gap_axes = _points_to_axes_y(fig, ax, gap_pt)
-        parent_y = -line_h_axes - gap_axes
-        return parent_y, parent_y - line_h_axes
-
-    child_bottom_px = min(
-        lbl.get_window_extent(renderer).y0
-        for lbl in tick_labels
-    )
-    parent_top_px = child_bottom_px - _points_to_pixels(
-        fig, gap_pt
-    )
-    parent_y = ax.transAxes.inverted().transform(
-        (axes_bbox.x0, parent_top_px)
-    )[1]
-
-    parent_bottom_px = parent_top_px - _points_to_pixels(
-        fig, fontsize * 1.15 + _PARENT_BOUNDARY_PAD_PT
-    )
-    parent_bottom_y = ax.transAxes.inverted().transform(
-        (axes_bbox.x0, parent_bottom_px)
-    )[1]
-    return parent_y, parent_bottom_y
-
-
-def _points_to_pixels(fig: Figure, points: float) -> float:
-    return points * fig.dpi / 72.0
-
-
-def _points_to_axes_y(fig: Figure, ax: Axes, points: float) -> float:
-    renderer = fig.canvas.get_renderer()
-    axes_bbox = ax.get_window_extent(renderer)
-    if axes_bbox.height <= 0:
-        return 0.0
-    return _points_to_pixels(fig, points) / axes_bbox.height
-
-
-def _parent_separator_xs(
-    groups: List[str],
-    separator_xs: List[float],
-    parent_map: Dict[str, str],
-) -> List[float]:
-    parent_separators: List[float] = []
-    for i, sx in enumerate(separator_xs):
-        left_parent = parent_map.get(groups[i], groups[i])
-        right_parent = parent_map.get(groups[i + 1], groups[i + 1])
-        if left_parent != right_parent:
-            parent_separators.append(sx)
-    return parent_separators
-
-
-def _draw_two_level_xaxis_boundaries(
-    ax: Axes,
-    groups: List[str],
-    separator_xs: List[float],
-    parent_map: Dict[str, str],
-    *,
-    x_min: float,
-    x_max: float,
-    linewidth: float,
-    bottom: float | None = None,
-) -> None:
-    trans = ax.get_xaxis_transform()
-    parent_bottom = bottom if bottom is not None else -0.205
-    parent_boundaries = [x_min, x_max]
-    parent_boundaries.extend(_parent_separator_xs(groups, separator_xs, parent_map))
-
-    for sx in parent_boundaries:
-        ax.plot(
-            [sx, sx],
-            [0.0, parent_bottom],
-            transform=trans,
-            color=_SEP_COLOR,
-            linewidth=linewidth,
-            clip_on=False,
-            zorder=4,
         )
